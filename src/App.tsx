@@ -71,6 +71,7 @@ export default function App() {
 
   const handleRemix = useCallback(() => {
     canvasHandleRef.current?.remix();
+    soundEngineRef.current?.playRemixFlash();
     showToast('Neue Komposition erstellt');
   }, [showToast]);
 

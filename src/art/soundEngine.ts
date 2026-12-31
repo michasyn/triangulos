@@ -4,12 +4,12 @@
  * Four musical layers:
  * 1. Background pad (`ta-timepad`): 42.0s overlapping loop where each voice rings out its
  *    full ~47s duration (5s reverb tail overlaps seamlessly with the next cycle).
- * 2. Zoom bass (`ta-bass`): 42.0s overlapping loop phase-locked to the pad cycle, smoothly
- *    fading in and out whenever manual zoom or Autopilot zoom starts/stops.
- * 3. Triangle touch/tap notes (`ta01`–`ta16`): Polyphonic, stereo-panned chimes triggered
+ * 2. Panning bass (`ta-bass`): 42.0s overlapping loop phase-locked to the pad cycle,
+ *    smoothly fading in while dragging/panning and softly fading out on release.
+ * 3. Zoom & Autopilot ambience (`ta-ambient-01`–`04`): Polyphonic, softly overlapping
+ *    atmospheric swells triggered on manual zoom and gently renewed during Autopilot.
+ * 4. Triangle touch/tap notes (`ta01`–`ta16`): Polyphonic, stereo-panned chimes triggered
  *    immediately on tap/click and musically paced during pointer/finger movement.
- * 4. Panning ambience (`ta-ambient-01`–`04`): Softly overlapping atmospheric swells triggered
- *    on drag/pan gestures.
  */
 
 const AUDIO_MODULES = import.meta.glob('../audio/*.mp3', {
@@ -20,6 +20,7 @@ const AUDIO_MODULES = import.meta.glob('../audio/*.mp3', {
 const LOOP_INTERVAL_SEC = 42.0;
 const SCHEDULER_INTERVAL_MS = 450;
 const SCHEDULE_LOOKAHEAD_SEC = 2.0;
+const AUTOPILOT_AMBIENT_INTERVAL_MS = 22_000;
 
 const TIMEPAD_GAIN = 0.62;
 const BASS_ACTIVE_GAIN = 0.68;
@@ -42,11 +43,13 @@ interface OverlappingLoopState {
 function resolveAudioCatalog(): {
   timepadUrl: string | null;
   bassUrl: string | null;
+  flashUrl: string | null;
   ambientUrls: string[];
   chimeUrls: string[];
 } {
   let timepadUrl: string | null = null;
   let bassUrl: string | null = null;
+  let flashUrl: string | null = null;
   const ambientEntries: Array<[string, string]> = [];
   const chimeEntries: Array<[string, string]> = [];
 
@@ -56,6 +59,8 @@ function resolveAudioCatalog(): {
       timepadUrl = url;
     } else if (filename === 'ta-bass.mp3') {
       bassUrl = url;
+    } else if (filename === 'ta-flash.mp3') {
+      flashUrl = url;
     } else if (/^ta-ambient-\d+\.mp3$/i.test(filename)) {
       ambientEntries.push([filename, url]);
     } else if (/^ta\d+\.mp3$/i.test(filename)) {
@@ -69,6 +74,7 @@ function resolveAudioCatalog(): {
   return {
     timepadUrl,
     bassUrl,
+    flashUrl,
     ambientUrls: ambientEntries.map(([, u]) => u),
     chimeUrls: chimeEntries.map(([, u]) => u),
   };
@@ -86,14 +92,14 @@ export class TriangulosSoundEngine {
 
   private enabled = false;
   private pageHidden = false;
-  private disposed = false;
 
   // Loading & decoded buffer caches
   private loadPromise: Promise<void> | null = null;
+  private flashBuffer: AudioBuffer | null = null;
   private ambientBuffers: AudioBuffer[] = [];
   private chimeBuffers: AudioBuffer[] = [];
 
-  // Phase-locked 42s overlapping loops
+  // Phase-locked 42s overlapping loops (ta-timepad & ta-bass)
   private loopAnchorTime = 0;
   private timepadLoop: OverlappingLoopState = {
     buffer: null,
@@ -110,12 +116,17 @@ export class TriangulosSoundEngine {
   private schedulerTimer: number | null = null;
   private suspendTimer: number | null = null;
 
-  // Zoom bass gate state
-  private autopilotZoomActive = false;
-  private engineZoomActive = false;
-  private manualZoomHoldUntil = 0;
+  // Panning bass gate state (ta-bass smoothly fades in while dragging, fades out on release)
+  private panBassHoldUntil = 0;
   private bassCurrentlyAudible = false;
   private bassReleaseTimer: number | null = null;
+
+  // Zoom & Autopilot ambient swells (ta-ambient-01..04)
+  private autopilotActive = false;
+  private autopilotAmbientTimer: number | null = null;
+  private lastAmbientIndex = -1;
+  private lastAmbientTriggerMs = 0;
+  private activeAmbientVoices: ActiveAmbientVoice[] = [];
 
   // Musical pacing for triangle chimes (ta01–ta16)
   private recentChimeIndices: number[] = [];
@@ -123,13 +134,6 @@ export class TriangulosSoundEngine {
   private lastTapChimeTimeMs = 0;
   private hoverDistAccum = 0;
   private activeChimeSources = new Set<AudioBufferSourceNode>();
-
-  // Polyphonic overlapping ambient swells (ta-ambient-01..04)
-  private lastAmbientIndex = -1;
-  private lastAmbientTriggerMs = 0;
-  private panDistAccum = 0;
-  private panTriggeredInGesture = false;
-  private activeAmbientVoices: ActiveAmbientVoice[] = [];
 
   public isEnabled(): boolean {
     return this.enabled;
@@ -140,7 +144,6 @@ export class TriangulosSoundEngine {
    * browser autoplay policies.
    */
   public setEnabled(nextEnabled: boolean): void {
-    if (this.disposed) return;
     if (this.enabled === nextEnabled) return;
     this.enabled = nextEnabled;
 
@@ -154,15 +157,18 @@ export class TriangulosSoundEngine {
       if (!this.ctx || !this.masterGain) return;
 
       void this.ctx.resume().then(() => {
-        if (!this.enabled || this.pageHidden || this.disposed) return;
+        if (!this.enabled || this.pageHidden) return;
         this.fadeMasterTo(0.92, 0.36);
         this.startScheduler();
         this.syncBassGate(true);
+        this.syncAutopilotAmbience(true);
       });
 
       this.beginAssetLoad();
     } else {
       this.stopScheduler();
+      this.stopAutopilotAmbientTimer();
+      this.stopPanBass();
       if (this.ctx && this.masterGain) {
         this.fadeMasterTo(0.0001, 0.14);
         this.suspendTimer = window.setTimeout(() => {
@@ -176,7 +182,7 @@ export class TriangulosSoundEngine {
   }
 
   public setPageHidden(hidden: boolean): void {
-    if (this.disposed || this.pageHidden === hidden) return;
+    if (this.pageHidden === hidden) return;
     this.pageHidden = hidden;
 
     if (!this.enabled || !this.ctx || !this.masterGain) return;
@@ -188,6 +194,7 @@ export class TriangulosSoundEngine {
 
     if (hidden) {
       this.stopScheduler();
+      this.stopAutopilotAmbientTimer();
       this.fadeMasterTo(0.0001, 0.1);
       this.suspendTimer = window.setTimeout(() => {
         this.suspendTimer = null;
@@ -197,50 +204,73 @@ export class TriangulosSoundEngine {
       }, 360);
     } else {
       void this.ctx.resume().then(() => {
-        if (!this.enabled || this.pageHidden || this.disposed) return;
+        if (!this.enabled || this.pageHidden) return;
         this.fadeMasterTo(0.92, 0.3);
         this.startScheduler();
         this.syncBassGate(true);
+        this.syncAutopilotAmbience(false);
       });
     }
   }
 
   /**
-   * Sync Autopilot zoom state — user confirmed ta-bass should softly fade in during Autopilot too.
+   * Sync Autopilot state: while Autopilot is active, softly trigger and periodically renew
+   * random ta-ambient-01..04 swells.
    */
   public setAutopilotActive(active: boolean): void {
-    if (this.autopilotZoomActive === active) return;
-    this.autopilotZoomActive = active;
-    this.syncBassGate(false);
+    if (this.autopilotActive === active) return;
+    this.autopilotActive = active;
+    this.syncAutopilotAmbience(active);
   }
 
   /**
-   * Called from the render loop to keep ta-bass alive while queued zoom inertia is still gliding.
+   * Called on manual zoom actions (wheel, pinch, double-click, +/- buttons & keys).
+   * Triggers a random ta-ambient-01..04 swell with soft overlap pacing.
    */
-  public setEngineZoomMoving(moving: boolean): void {
-    if (this.engineZoomActive === moving) return;
-    this.engineZoomActive = moving;
-    this.syncBassGate(false);
+  public notifyManualZoom(): void {
+    if (!this.isAudibleNow() || this.ambientBuffers.length === 0) return;
+
+    const nowMs = performance.now();
+    // Prevent rapid wheel notches from firing multiple ambient clips at once
+    if (nowMs - this.lastAmbientTriggerMs >= 2200) {
+      this.lastAmbientTriggerMs = nowMs;
+      this.triggerAmbientVoice();
+    }
   }
 
   /**
-   * Called on discrete zoom actions (wheel, pinch, double-click, +/- buttons & keys).
+   * Called during deliberate panning/dragging (> tap threshold).
+   * Smoothly opens the 42s ta-bass loop while moving and holds briefly against finger hesitation.
    */
-  public notifyManualZoom(holdMs = 460): void {
-    const until = performance.now() + holdMs;
-    if (until > this.manualZoomHoldUntil) {
-      this.manualZoomHoldUntil = until;
+  public notifyPanMove(stepDistPx: number): void {
+    if (stepDistPx <= 0) return;
+
+    const until = performance.now() + 260;
+    if (until > this.panBassHoldUntil) {
+      this.panBassHoldUntil = until;
     }
     this.syncBassGate(false);
 
     if (this.bassReleaseTimer !== null) {
       window.clearTimeout(this.bassReleaseTimer);
     }
-    const waitMs = Math.max(40, this.manualZoomHoldUntil - performance.now() + 20);
+    const waitMs = Math.max(40, this.panBassHoldUntil - performance.now() + 20);
     this.bassReleaseTimer = window.setTimeout(() => {
       this.bassReleaseTimer = null;
       this.syncBassGate(false);
     }, waitMs);
+  }
+
+  /**
+   * Called when a drag/pan gesture ends (pointerup / pointercancel) so ta-bass fades out cleanly.
+   */
+  public stopPanBass(): void {
+    this.panBassHoldUntil = 0;
+    if (this.bassReleaseTimer !== null) {
+      window.clearTimeout(this.bassReleaseTimer);
+      this.bassReleaseTimer = null;
+    }
+    this.syncBassGate(false);
   }
 
   /**
@@ -272,7 +302,6 @@ export class TriangulosSoundEngine {
     this.hoverDistAccum += stepDistPx;
 
     const nowMs = performance.now();
-    // Dynamically space chimes musically: ~420ms during slow glides, ~240ms on lively sweeps
     const speedFactor = Math.min(1, Math.max(0, (speedPxPerSec - 60) / 720));
     const minCooldownMs = 420 - speedFactor * 180;
     const minTravelPx = 56 - speedFactor * 18;
@@ -289,47 +318,36 @@ export class TriangulosSoundEngine {
   }
 
   /**
-   * Call when a drag/pan gesture starts or ends so each fresh pan can trigger cleanly.
+   * Plays `ta-flash` when the user creates a fresh composition via the "Neu" button.
    */
-  public resetPanGesture(): void {
-    this.panDistAccum = 0;
-    this.panTriggeredInGesture = false;
-  }
-
-  /**
-   * Called while the user drags/pans the fractal canvas.
-   * Triggers a random ta-ambient-01..04 once meaningful drag motion occurs,
-   * allowing multiple ambient swells to overlap softly across repeated pans.
-   */
-  public notifyPanMove(stepDistPx: number): void {
-    if (!this.isAudibleNow() || this.ambientBuffers.length === 0) return;
-    if (stepDistPx <= 0) return;
-
-    this.panDistAccum += stepDistPx;
-    const nowMs = performance.now();
-
-    if (!this.panTriggeredInGesture) {
-      // Wait for 24px of deliberate drag so quick clicks/taps never trigger ambient pan sounds
-      if (this.panDistAccum >= 24 && nowMs - this.lastAmbientTriggerMs >= 1600) {
-        this.panTriggeredInGesture = true;
-        this.panDistAccum = 0;
-        this.lastAmbientTriggerMs = nowMs;
-        this.triggerAmbientVoice();
-      }
-    } else if (
-      this.panDistAccum >= 260 &&
-      nowMs - this.lastAmbientTriggerMs >= 4200
-    ) {
-      // During a long continuous sweep, allow another soft ambient layer to bloom
-      this.panDistAccum = 0;
-      this.lastAmbientTriggerMs = nowMs;
-      this.triggerAmbientVoice();
+  public playRemixFlash(): void {
+    if (!this.isAudibleNow() || !this.ctx || !this.chimeBus || !this.flashBuffer) {
+      return;
     }
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.flashBuffer;
+
+    const voiceGain = this.ctx.createGain();
+    voiceGain.gain.setValueAtTime(0.0001, now);
+    voiceGain.gain.linearRampToValueAtTime(0.72, now + 0.015);
+
+    src.connect(voiceGain);
+    voiceGain.connect(this.chimeBus);
+    this.activeChimeSources.add(src);
+    src.onended = () => {
+      this.activeChimeSources.delete(src);
+      src.disconnect();
+      voiceGain.disconnect();
+    };
+    src.start(now);
   }
 
   public dispose(): void {
     this.enabled = false;
     this.stopScheduler();
+    this.stopAutopilotAmbientTimer();
 
     if (this.suspendTimer !== null) {
       window.clearTimeout(this.suspendTimer);
@@ -381,10 +399,12 @@ export class TriangulosSoundEngine {
 
     this.activeChimeSources.clear();
     this.activeAmbientVoices = [];
+    this.flashBuffer = null;
     this.ambientBuffers = [];
     this.chimeBuffers = [];
     this.loadPromise = null;
     this.loopAnchorTime = 0;
+    this.panBassHoldUntil = 0;
     this.bassCurrentlyAudible = false;
 
     if (this.ctx) {
@@ -402,7 +422,6 @@ export class TriangulosSoundEngine {
     return (
       this.enabled &&
       !this.pageHidden &&
-      !this.disposed &&
       this.ctx !== null &&
       this.ctx.state === 'running'
     );
@@ -419,7 +438,7 @@ export class TriangulosSoundEngine {
 
     const ctx = new AudioCtx();
 
-    // Gentle warm dynamics compressor protects against clipping when overlapping loops & chimes peak
+    // Gentle warm dynamics compressor protects against clipping when overlapping loops & swells peak
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.setValueAtTime(-10, ctx.currentTime);
     compressor.knee.setValueAtTime(18, ctx.currentTime);
@@ -468,12 +487,12 @@ export class TriangulosSoundEngine {
   }
 
   private async fetchAndDecode(url: string): Promise<AudioBuffer | null> {
-    if (!this.ctx || this.disposed) return null;
+    if (!this.ctx) return null;
     try {
       const res = await fetch(url);
       if (!res.ok) return null;
       const arr = await res.arrayBuffer();
-      if (!this.ctx || this.disposed) return null;
+      if (!this.ctx) return null;
       return await this.ctx.decodeAudioData(arr);
     } catch {
       return null;
@@ -484,7 +503,7 @@ export class TriangulosSoundEngine {
     if (this.loadPromise || !this.ctx) return;
 
     this.loadPromise = (async () => {
-      // Priority 1: Decode background timepad & zoom bass immediately so loops start without delay
+      // Priority 1: Decode background timepad & pan bass immediately so 42s loops start without delay
       const [padBuf, bassBuf] = await Promise.all([
         this.catalog.timepadUrl
           ? this.fetchAndDecode(this.catalog.timepadUrl)
@@ -494,7 +513,7 @@ export class TriangulosSoundEngine {
           : Promise.resolve(null),
       ]);
 
-      if (this.disposed) return;
+      if (!this.ctx) return;
 
       if (padBuf) {
         this.timepadLoop.buffer = padBuf;
@@ -507,16 +526,26 @@ export class TriangulosSoundEngine {
         this.syncBassGate(true);
       }
 
-      // Priority 2: Decode chimes (ta01–ta16) and pan ambience (ta-ambient-01..04) in parallel
-      const [chimes, ambients] = await Promise.all([
+      // Priority 2: Decode chimes (ta01–ta16), zoom ambience (ta-ambient-01..04), and remix flash in parallel
+      const [chimes, ambients, flashBuf] = await Promise.all([
         Promise.all(this.catalog.chimeUrls.map((u) => this.fetchAndDecode(u))),
         Promise.all(this.catalog.ambientUrls.map((u) => this.fetchAndDecode(u))),
+        this.catalog.flashUrl
+          ? this.fetchAndDecode(this.catalog.flashUrl)
+          : Promise.resolve(null),
       ]);
 
-      if (this.disposed) return;
+      if (!this.ctx) return;
 
       this.chimeBuffers = chimes.filter((b): b is AudioBuffer => b !== null);
       this.ambientBuffers = ambients.filter((b): b is AudioBuffer => b !== null);
+      this.flashBuffer = flashBuf;
+
+      // If Autopilot was already enabled while buffers finished loading, start its first ambient swell
+      if (this.autopilotActive && this.isAudibleNow() && this.activeAmbientVoices.length === 0) {
+        this.lastAmbientTriggerMs = performance.now();
+        this.triggerAmbientVoice();
+      }
     })();
   }
 
@@ -535,13 +564,44 @@ export class TriangulosSoundEngine {
     }
   }
 
+  private stopAutopilotAmbientTimer(): void {
+    if (this.autopilotAmbientTimer !== null) {
+      window.clearInterval(this.autopilotAmbientTimer);
+      this.autopilotAmbientTimer = null;
+    }
+  }
+
+  private syncAutopilotAmbience(triggerNow: boolean): void {
+    this.stopAutopilotAmbientTimer();
+
+    if (!this.autopilotActive || !this.enabled || this.pageHidden) {
+      return;
+    }
+
+    if (triggerNow && this.isAudibleNow() && this.ambientBuffers.length > 0) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastAmbientTriggerMs >= 2000) {
+        this.lastAmbientTriggerMs = nowMs;
+        this.triggerAmbientVoice();
+      }
+    }
+
+    this.autopilotAmbientTimer = window.setInterval(() => {
+      if (!this.autopilotActive || !this.isAudibleNow() || this.ambientBuffers.length === 0) {
+        return;
+      }
+      this.lastAmbientTriggerMs = performance.now();
+      this.triggerAmbientVoice();
+    }, AUTOPILOT_AMBIENT_INTERVAL_MS);
+  }
+
   /**
    * Sample-accurate 42.0-second overlapping loop scheduler.
    * Each triggered source plays its complete buffer (including ta-timepad's 5s tail
    * from second 42 to 47) while the next instance starts cleanly at exact +42.000s.
    */
   private scheduleLoops(): void {
-    if (!this.ctx || !this.enabled || this.pageHidden || this.disposed) return;
+    if (!this.ctx || !this.enabled || this.pageHidden) return;
     if (this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime;
@@ -570,10 +630,8 @@ export class TriangulosSoundEngine {
       const elapsedSinceAnchor = now - this.loopAnchorTime;
 
       if (elapsedSinceAnchor <= 0.15) {
-        // Start right on the shared phase-locked anchor
         loop.nextStartTime = Math.max(now + 0.03, this.loopAnchorTime);
       } else {
-        // If this buffer finished decoding slightly later, join the active 42s cycle in phase
         const cycleOffset = elapsedSinceAnchor % LOOP_INTERVAL_SEC;
         const remainingInCycle = LOOP_INTERVAL_SEC - cycleOffset;
         if (cycleOffset < loop.buffer.duration - 0.5) {
@@ -583,7 +641,6 @@ export class TriangulosSoundEngine {
       }
     }
 
-    // Guard against timer drift after long browser suspension — snap forward cleanly without stacking
     if (loop.nextStartTime < now - 0.25) {
       const missedCycles = Math.ceil((now - loop.nextStartTime) / LOOP_INTERVAL_SEC);
       loop.nextStartTime += missedCycles * LOOP_INTERVAL_SEC;
@@ -615,10 +672,7 @@ export class TriangulosSoundEngine {
   }
 
   private syncBassGate(forceApply: boolean): void {
-    const shouldPlayBass =
-      this.autopilotZoomActive ||
-      this.engineZoomActive ||
-      performance.now() < this.manualZoomHoldUntil;
+    const shouldPlayBass = performance.now() < this.panBassHoldUntil;
 
     if (!forceApply && shouldPlayBass === this.bassCurrentlyAudible) {
       return;
@@ -633,11 +687,11 @@ export class TriangulosSoundEngine {
     g.setValueAtTime(Math.max(0.0001, g.value), now);
 
     if (shouldPlayBass) {
-      // Smooth warm swell in (~0.85s perceived ramp)
-      g.setTargetAtTime(BASS_ACTIVE_GAIN, now, 0.28);
+      // Smooth warm swell in while dragging (~0.65s perceived ramp)
+      g.setTargetAtTime(BASS_ACTIVE_GAIN, now, 0.22);
     } else {
-      // Gentle, natural fade-out when zoom stops (~1.5s perceived tail)
-      g.setTargetAtTime(0.0001, now, 0.48);
+      // Clean, silky fade-out right after releasing (~0.95s perceived tail)
+      g.setTargetAtTime(0.0001, now, 0.32);
     }
   }
 
@@ -721,7 +775,6 @@ export class TriangulosSoundEngine {
 
     const now = this.ctx.currentTime;
 
-    // If max overlapping ambient swells are already playing, softly release the oldest voice
     while (this.activeAmbientVoices.length >= MAX_AMBIENT_VOICES) {
       const oldest = this.activeAmbientVoices.shift();
       if (oldest) {
@@ -740,14 +793,12 @@ export class TriangulosSoundEngine {
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
 
-    // Slightly attenuate additional simultaneous layers so overlaps stay lush and balanced
-    const overlapScale =
-      this.activeAmbientVoices.length >= 2 ? 0.82 : 1.0;
+    const overlapScale = this.activeAmbientVoices.length >= 2 ? 0.82 : 1.0;
     const targetGain = AMBIENT_VOICE_GAIN * overlapScale;
 
     const voiceGain = this.ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, now);
-    voiceGain.gain.setTargetAtTime(targetGain, now, 0.22);
+    voiceGain.gain.setTargetAtTime(targetGain, now, 0.24);
 
     src.connect(voiceGain);
     voiceGain.connect(this.ambientBus);

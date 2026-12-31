@@ -124,8 +124,10 @@ export class TriangleFractalEngine {
 
   // Rotation, cascaded elastic depth-lag springs & 3D parallax state
   private rotation = 0;
+  private backgroundRotation = 0;
   private pendingRotationDelta = 0;
   private timeSinceInteraction = 2.5;
+  private currentIdleBlend = 1;
   // 4 depth stages: [0]=foreground anchor, [1]=mid, [2]=deep, [3]=abyss
   private rotStageAngles = [0, 0, 0, 0];
   private rotStageVels = [0, 0, 0, 0];
@@ -210,8 +212,10 @@ export class TriangleFractalEngine {
     this.paperScrollX = 0;
     this.paperScrollY = 0;
     this.rotation = 0;
+    this.backgroundRotation = 0;
     this.pendingRotationDelta = 0;
     this.timeSinceInteraction = 2.5;
+    this.currentIdleBlend = 1;
     this.rotStageAngles = [0, 0, 0, 0];
     this.rotStageVels = [0, 0, 0, 0];
     this.panParallaxX = 0;
@@ -335,12 +339,16 @@ export class TriangleFractalEngine {
         (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
         (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
 
-    return interpAngle + relDepth * 0.075;
+    // Continuous depth-propagating phase wave makes the inter-layer time lag clearly visible even during calm drift
+    const idleDepthWave =
+      Math.sin(this.elapsedTime * 0.85 - relDepth * 0.92) * 0.046 * this.currentIdleBlend;
+
+    return interpAngle + relDepth * 0.115 + idleDepthWave;
   }
 
   /**
    * Steps the 3 cascaded underdamped rotational springs (mid -> deep -> abyss)
-   * so foreground leads immediately and deeper layers trail with elastic rebound.
+   * with pronounced delay (~1.15s cumulative lag) and elastic follow-through across depth planes.
    */
   private stepRotationalSpringChain(dt: number): void {
     this.rotStageAngles[0] = this.rotation;
@@ -356,10 +364,10 @@ export class TriangleFractalEngine {
       return;
     }
 
-    // Progressively softer underdamped springs create a tangible depth wave & elastic overshoot
-    const stiffness = [0, 28, 17.5, 11.5];
-    const damping = [0, 4.5, 3.3, 2.55];
-    const maxLagPerStage = 0.44;
+    // Softer, progressively heavier underdamped springs create an unmistakable spatial depth wave & elastic rebound
+    const stiffness = [0, 10.5, 5.8, 3.4];
+    const damping = [0, 3.2, 2.2, 1.55];
+    const maxLagPerStage = 0.68;
 
     const subSteps = 2;
     const subDt = Math.min(dt, 0.04) / subSteps;
@@ -825,6 +833,7 @@ export class TriangleFractalEngine {
 
     if (this.autopilot) {
       this.timeSinceInteraction = 0;
+      this.currentIdleBlend = 0;
       const zoomSpeed = this.reducedMotion ? 0.14 : 0.27;
       const wanderX =
         this.width * 0.5 +
@@ -840,20 +849,24 @@ export class TriangleFractalEngine {
         Math.sin(this.elapsedTime * 0.15) * 12 * safeDt
       );
     } else if (!this.reducedMotion) {
-      const pointerMoving = pointer.active && Math.hypot(pointer.vx, pointer.vy) > 2.5;
-      if (pointerMoving) {
-        this.timeSinceInteraction = 0;
-      } else {
-        this.timeSinceInteraction = Math.min(10, this.timeSinceInteraction + safeDt);
-      }
+      // Only active camera gestures (zoom, pan, manual rotation) pause idle rotation;
+      // hovering, touching, or tapping to distort triangles lets the clockwise rotation continue smoothly.
+      this.timeSinceInteraction = Math.min(10, this.timeSinceInteraction + safeDt);
 
-      // Gentle clockwise rotation when idle with subtle breathing swell
-      // so stacked layers softly drift and trail each other in calm motion
+      // Expressive breathing clockwise rotation so foreground visibly pulls ahead of deeper layers
       const idleBlend = smoothstep(0.45, 2.0, this.timeSinceInteraction);
+      this.currentIdleBlend = idleBlend;
       if (idleBlend > 0) {
-        const breath = 1 + Math.sin(this.elapsedTime * 0.65) * 0.28;
-        this.rotation += 0.042 * breath * idleBlend * safeDt;
+        const breath = 1 + Math.sin(this.elapsedTime * 0.85) * 0.56;
+        this.rotation += 0.048 * breath * idleBlend * safeDt;
       }
+    } else {
+      this.currentIdleBlend = 0;
+    }
+
+    // Calm counter-clockwise background texture rotation at half the foreground idle pace
+    if (!this.reducedMotion) {
+      this.backgroundRotation -= 0.022 * safeDt;
     }
 
     // Advance cascaded elastic depth-lag rotational springs
@@ -1029,10 +1042,13 @@ export class TriangleFractalEngine {
     );
     this.currentDarkness = atmosphere.darkness;
 
-    // 1) Rich hand-washed pigment ground
+    // 1) Rich hand-washed pigment ground with subtle counter-rotating luminance center
+    const glowOrbit = Math.min(w, h) * 0.095;
+    const glowCx = cx + Math.cos(this.backgroundRotation) * glowOrbit;
+    const glowCy = cy + Math.sin(this.backgroundRotation) * glowOrbit;
     const bgGrad = ctx.createRadialGradient(
-      cx,
-      cy,
+      glowCx,
+      glowCy,
       Math.min(w, h) * 0.12,
       cx,
       cy,
@@ -1055,15 +1071,19 @@ export class TriangleFractalEngine {
       );
     }
 
-    // 3) Unscaled 1:1 crinkled translucent vellum & cold-press paper overlay
-    //    (1:1 blit is 3x faster than scaled pattern AND never jumps across zoom wrap!)
+    // 3) Counter-rotating translucent vellum & cold-press paper texture (half-speed opposite spin)
+    //    Spans full viewport diagonal so corners never clip and zoom wraps remain jump-free.
     if (this.paperPattern) {
       ctx.save();
+      const diag = Math.ceil(Math.hypot(w, h)) + 32;
+      const halfDiag = diag * 0.5;
       const offsetX = ((this.paperScrollX + this.viewTiltX * 14) % 512 + 512) % 512;
       const offsetY = ((this.paperScrollY + this.viewTiltY * 14) % 512 + 512) % 512;
-      ctx.translate(Math.round(offsetX) - 512, Math.round(offsetY) - 512);
+      ctx.translate(cx, cy);
+      ctx.rotate(this.backgroundRotation);
+      ctx.translate(offsetX - 512, offsetY - 512);
       ctx.fillStyle = this.paperPattern;
-      ctx.fillRect(0, 0, w + 1024, h + 1024);
+      ctx.fillRect(-halfDiag, -halfDiag, diag + 544, diag + 544);
       ctx.restore();
     }
 

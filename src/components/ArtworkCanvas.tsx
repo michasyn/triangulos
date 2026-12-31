@@ -57,7 +57,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (!canvas || !engine) return;
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(deltaLevels, rect.width * 0.5, rect.height * 0.5);
-        soundRef.current.notifyManualZoom(520);
+        soundRef.current.notifyManualZoom();
         wakeLoopRef.current?.();
       },
       rotateStep(deltaRadians: number) {
@@ -160,7 +160,6 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         pointerRef.current.vy *= 0.84;
 
         engine.update(dt, pointerRef.current);
-        soundRef.current.setEngineZoomMoving(engine.isActivelyZooming());
 
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -291,7 +290,6 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           lastMouseX = x;
           lastMouseY = y;
           dragMovedDist = 0;
-          soundRef.current.resetPanGesture();
 
           if (e.button === 2 || e.shiftKey) {
             isMouseRotating = true;
@@ -307,7 +305,6 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           dragStartX = x;
           dragStartY = y;
           dragMovedDist = 0;
-          soundRef.current.resetPanGesture();
 
           if (activePointers.size === 1) {
             updatePointerVelocity(x, y, true);
@@ -352,8 +349,8 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             lastMouseY = y;
             const stepDist = Math.hypot(dx, dy);
             dragMovedDist += stepDist;
-            // Ignore tiny click micro-jitter so tapping to distort triangles never pans or pauses rotation
-            if (dragMovedDist >= 5) {
+            // Ignore tiny click micro-jitter (strictly matched to <8px tap threshold) so tapping never pans or pauses rotation
+            if (dragMovedDist >= 8) {
               updatePointerVelocity(x, y, false);
               engine.panByPixels(dx, dy);
               soundRef.current.notifyPanMove(stepDist);
@@ -380,8 +377,8 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           dragMovedDist += stepDist;
 
           if (activePointers.size === 1) {
-            // Ignore sub-threshold thumb wobble during a single tap so idle rotation keeps flowing
-            if (dragMovedDist >= 8) {
+            // Ignore sub-threshold thumb wobble (strictly matched to <12px tap threshold) so tapping never pauses rotation
+            if (dragMovedDist >= 12) {
               updatePointerVelocity(x, y, true);
               engine.panByPixels(dx * 0.68, dy * 0.68);
               soundRef.current.notifyPanMove(stepDist);
@@ -396,12 +393,12 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             if (lastPinchDist > 8 && dist > 8) {
               const zoomDelta = Math.log2(dist / lastPinchDist);
               engine.applyImmediateZoom(zoomDelta, midX, midY);
-              if (Math.abs(zoomDelta) > 0.0018) {
-                soundRef.current.notifyManualZoom(360);
+              if (Math.abs(zoomDelta) > 0.0025) {
+                soundRef.current.notifyManualZoom();
               }
               const panStep = Math.hypot(midX - lastPinchMidX, midY - lastPinchMidY);
               engine.panByPixels(midX - lastPinchMidX, midY - lastPinchMidY);
-              if (panStep > 0.5) {
+              if (panStep > 1.2) {
                 soundRef.current.notifyPanMove(panStep * 0.6);
               }
               if (hasPinchAngle && lastPinchDist > 14 && dist > 14) {
@@ -431,7 +428,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           }
           isMouseDragging = false;
           isMouseRotating = false;
-          soundRef.current.resetPanGesture();
+          soundRef.current.stopPanBass();
           wakeLoop();
         } else {
           const wasSingleTap = activePointers.size === 1 && dragMovedDist < 12;
@@ -445,7 +442,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             pointerRef.current.active = false;
             lastPinchDist = 0;
             hasPinchAngle = false;
-            soundRef.current.resetPanGesture();
+            soundRef.current.stopPanBass();
           } else if (activePointers.size === 1) {
             const remaining = Array.from(activePointers.values())[0];
             pointerRef.current.x = remaining.x;
@@ -475,7 +472,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         markInteracted();
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(0.82, e.clientX - rect.left, e.clientY - rect.top);
-        soundRef.current.notifyManualZoom(640);
+        soundRef.current.notifyManualZoom();
         wakeLoop();
       };
 
@@ -494,7 +491,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
 
         engine.queueZoom(zoomStep, x, y);
         if (Math.abs(zoomStep) > 0.001) {
-          soundRef.current.notifyManualZoom(420);
+          soundRef.current.notifyManualZoom();
         }
         wakeLoop();
       };
