@@ -1,0 +1,8 @@
+{
+  "name": "Geflecht — Endloses Dreiecks-Kunstwerk",
+  "description": "Interaktives, endlos zoombares Fraktal-Kunstwerk aus handgemalten, unregelmäßigen Dreiecksnetzen mit elastischer Maus- und Touch-Physik.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
