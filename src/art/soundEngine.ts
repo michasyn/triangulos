@@ -13,10 +13,11 @@
  * 5. Remix flash (`ta-flash`): Played when creating a new composition ("Neu" / R).
  */
 
-const AUDIO_MODULES = import.meta.glob('../audio/*.mp3', {
-  eager: true,
+const AUDIO_LOADERS = import.meta.glob('../audio/*.mp3', {
   import: 'default',
-}) as Record<string, string>;
+}) as Record<string, () => Promise<string>>;
+
+type AudioLoader = () => Promise<string>;
 
 const LOOP_INTERVAL_SEC = 42.0;
 const SCHEDULER_INTERVAL_MS = 450;
@@ -41,30 +42,30 @@ interface OverlappingLoopState {
 }
 
 function resolveAudioCatalog(): {
-  timepadUrl: string | null;
-  bassUrl: string | null;
-  flashUrl: string | null;
-  ambientUrls: string[];
-  chimeUrls: string[];
+  timepadLoader: AudioLoader | null;
+  bassLoader: AudioLoader | null;
+  flashLoader: AudioLoader | null;
+  ambientLoaders: AudioLoader[];
+  chimeLoaders: AudioLoader[];
 } {
-  let timepadUrl: string | null = null;
-  let bassUrl: string | null = null;
-  let flashUrl: string | null = null;
-  const ambientEntries: Array<[string, string]> = [];
-  const chimeEntries: Array<[string, string]> = [];
+  let timepadLoader: AudioLoader | null = null;
+  let bassLoader: AudioLoader | null = null;
+  let flashLoader: AudioLoader | null = null;
+  const ambientEntries: Array<[string, AudioLoader]> = [];
+  const chimeEntries: Array<[string, AudioLoader]> = [];
 
-  for (const [path, url] of Object.entries(AUDIO_MODULES)) {
+  for (const [path, loader] of Object.entries(AUDIO_LOADERS)) {
     const filename = path.split('/').pop() ?? '';
     if (filename === 'ta-timepad.mp3') {
-      timepadUrl = url;
+      timepadLoader = loader;
     } else if (filename === 'ta-bass.mp3') {
-      bassUrl = url;
+      bassLoader = loader;
     } else if (filename === 'ta-flash.mp3') {
-      flashUrl = url;
+      flashLoader = loader;
     } else if (/^ta-ambient-\d+\.mp3$/i.test(filename)) {
-      ambientEntries.push([filename, url]);
+      ambientEntries.push([filename, loader]);
     } else if (/^ta\d+\.mp3$/i.test(filename)) {
-      chimeEntries.push([filename, url]);
+      chimeEntries.push([filename, loader]);
     }
   }
 
@@ -72,11 +73,11 @@ function resolveAudioCatalog(): {
   chimeEntries.sort((a, b) => a[0].localeCompare(b[0]));
 
   return {
-    timepadUrl,
-    bassUrl,
-    flashUrl,
-    ambientUrls: ambientEntries.map(([, u]) => u),
-    chimeUrls: chimeEntries.map(([, u]) => u),
+    timepadLoader,
+    bassLoader,
+    flashLoader,
+    ambientLoaders: ambientEntries.map(([, l]) => l),
+    chimeLoaders: chimeEntries.map(([, l]) => l),
   };
 }
 
@@ -496,19 +497,25 @@ export class TriangulosSoundEngine {
     g.setTargetAtTime(Math.max(0.0001, target), now, timeConstantSec);
   }
 
-  private async fetchAndDecode(url: string, attempt = 0): Promise<AudioBuffer | null> {
+  private async loadAndDecode(loader: AudioLoader, attempt = 0): Promise<AudioBuffer | null> {
     if (!this.ctx) return null;
     try {
+      const url = await loader();
+      if (!this.ctx) return null;
       const res = await fetch(url);
       if (res.status === 429 && attempt < 2) {
-        await new Promise((r) => window.setTimeout(r, 1200 * (attempt + 1)));
-        return this.fetchAndDecode(url, attempt + 1);
+        await new Promise((r) => window.setTimeout(r, 1400 * (attempt + 1)));
+        return this.loadAndDecode(loader, attempt + 1);
       }
       if (!res.ok) return null;
       const arr = await res.arrayBuffer();
       if (!this.ctx) return null;
       return await this.ctx.decodeAudioData(arr);
     } catch {
+      if (attempt < 1 && this.ctx) {
+        await new Promise((r) => window.setTimeout(r, 1400));
+        return this.loadAndDecode(loader, attempt + 1);
+      }
       return null;
     }
   }
@@ -517,7 +524,7 @@ export class TriangulosSoundEngine {
     items: T[],
     worker: (item: T) => Promise<void>,
     concurrency = 2,
-    spacingMs = 65
+    spacingMs = 110
   ): Promise<void> {
     let cursor = 0;
     const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -537,13 +544,13 @@ export class TriangulosSoundEngine {
     if (this.loadPromise || !this.ctx) return;
 
     this.loadPromise = (async () => {
-      // Priority 1: Decode background timepad & zoom bass first (only 2 requests -> zero burst!)
+      // Priority 1: Decode background timepad & zoom bass first (2 requests max -> zero burst!)
       const [padBuf, bassBuf] = await Promise.all([
-        this.catalog.timepadUrl
-          ? this.fetchAndDecode(this.catalog.timepadUrl)
+        this.catalog.timepadLoader
+          ? this.loadAndDecode(this.catalog.timepadLoader)
           : Promise.resolve(null),
-        this.catalog.bassUrl
-          ? this.fetchAndDecode(this.catalog.bassUrl)
+        this.catalog.bassLoader
+          ? this.loadAndDecode(this.catalog.bassLoader)
           : Promise.resolve(null),
       ]);
 
@@ -560,27 +567,29 @@ export class TriangulosSoundEngine {
         this.syncBassGate(true);
       }
 
-      // Priority 2: Gently stream remaining audio assets (max 2 concurrent) so preview rate limits
-      // are never tripped, making each chime/ambient usable as soon as it finishes decoding.
-      const tasks: Array<{ kind: 'flash' | 'ambient' | 'chime'; url: string }> = [];
-      if (this.catalog.flashUrl) {
-        tasks.push({ kind: 'flash', url: this.catalog.flashUrl });
+      // Priority 2: Lazily stream remaining audio assets (max 2 concurrent) so rate limits
+      // are never triggered, making each chime/ambient usable as soon as it finishes decoding.
+      const tasks: Array<{ kind: 'flash' | 'ambient' | 'chime'; loader: AudioLoader }> = [];
+      if (this.catalog.flashLoader) {
+        tasks.push({ kind: 'flash', loader: this.catalog.flashLoader });
       }
-      // Interleave first ambient & first chimes early for instant interactivity
-      const maxLen = Math.max(this.catalog.ambientUrls.length, this.catalog.chimeUrls.length);
+      const maxLen = Math.max(
+        this.catalog.ambientLoaders.length,
+        this.catalog.chimeLoaders.length
+      );
       for (let i = 0; i < maxLen; i++) {
-        if (i < this.catalog.chimeUrls.length) {
-          tasks.push({ kind: 'chime', url: this.catalog.chimeUrls[i] });
+        if (i < this.catalog.chimeLoaders.length) {
+          tasks.push({ kind: 'chime', loader: this.catalog.chimeLoaders[i] });
         }
-        if (i < this.catalog.ambientUrls.length) {
-          tasks.push({ kind: 'ambient', url: this.catalog.ambientUrls[i] });
+        if (i < this.catalog.ambientLoaders.length) {
+          tasks.push({ kind: 'ambient', loader: this.catalog.ambientLoaders[i] });
         }
       }
 
       await this.runStaggeredQueue(
         tasks,
         async (task) => {
-          const buf = await this.fetchAndDecode(task.url);
+          const buf = await this.loadAndDecode(task.loader);
           if (!buf || !this.ctx) return;
           if (task.kind === 'flash') {
             this.flashBuffer = buf;
@@ -591,7 +600,7 @@ export class TriangulosSoundEngine {
           }
         },
         2,
-        75
+        110
       );
     })();
   }

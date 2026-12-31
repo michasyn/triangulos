@@ -94,7 +94,7 @@ export function GalleryControls({
       <div
         role="status"
         aria-live="polite"
-        className={`pointer-events-none fixed bottom-24 left-1/2 z-30 -translate-x-1/2 gallery-transition ${
+        className={`pointer-events-none fixed inset-x-0 bottom-24 z-30 flex justify-center px-3 gallery-transition ${
           toastMessage
             ? 'opacity-100 translate-y-0'
             : 'opacity-0 translate-y-2'
@@ -109,46 +109,47 @@ export function GalleryControls({
 
       {/* Subtle First-Visit Interaction Hint (fades away automatically on first gesture) */}
       <div
-        className={`pointer-events-none fixed bottom-[5.25rem] left-1/2 z-20 w-full max-w-[92vw] -translate-x-1/2 px-3 text-center gallery-transition ${
+        className={`pointer-events-none fixed inset-x-0 bottom-[5.25rem] z-20 flex justify-center px-3 text-center gallery-transition ${
           showHint && controlsVisible && !toastMessage
             ? 'opacity-100 translate-y-0'
             : 'opacity-0 translate-y-1'
         }`}
       >
-        <p className="inline-block rounded-md border border-white/10 bg-[#181614]/84 px-3 py-1 text-xs font-normal tracking-wide text-[#F6F3EC]/88 backdrop-blur-sm text-balance">
+        <p className="inline-block max-w-[92vw] rounded-md border border-white/10 bg-[#181614]/84 px-3 py-1 text-xs font-normal tracking-wide text-[#F6F3EC]/88 backdrop-blur-sm text-balance">
           Zoomen, Ziehen &amp; Drehen · Darüberfahren bewegt das Netz
         </p>
       </div>
 
       {/* Floating Dark Archival Gallery Control Bar (bottom-center) */}
-      <nav
-        aria-label="Steuerung des Kunstwerks"
-        className={`fixed bottom-5 left-1/2 z-20 max-w-[calc(100vw-20px)] -translate-x-1/2 gallery-transition ${
-          controlsVisible
-            ? 'opacity-100 translate-y-0 pointer-events-auto'
-            : 'opacity-0 translate-y-4 pointer-events-none'
-        }`}
-      >
-        <div className="gallery-surface flex max-w-full items-center gap-0.5 sm:gap-1 overflow-x-auto rounded-xl p-1 sm:p-1.5">
-          {/* Smooth Autopilot Zoom Toggle */}
-          <button
-            type="button"
-            onClick={onToggleAutopilot}
-            aria-pressed={autopilot}
-            title="Autopilot umschalten (Leertaste)"
-            className={`flex h-10 shrink-0 items-center gap-1.5 sm:gap-2 rounded-lg px-3 sm:px-3.5 text-xs font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer ${
-              autopilot
-                ? 'bg-[#FBF9F5] text-[#181614] hover:bg-white'
-                : 'text-[#FBF9F5] hover:bg-white/[0.11] active:bg-white/[0.18]'
-            }`}
-          >
-            {autopilot ? (
-              <Pause className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-            ) : (
-              <Play className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-            )}
-            <span>{autopilot ? 'Pause' : 'Autopilot'}</span>
-          </button>
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-20 flex justify-center px-2.5">
+        <nav
+          aria-label="Steuerung des Kunstwerks"
+          className={`max-w-full gallery-transition ${
+            controlsVisible
+              ? 'opacity-100 translate-y-0 pointer-events-auto'
+              : 'opacity-0 translate-y-4 pointer-events-none'
+          }`}
+        >
+          <div className="gallery-surface flex max-w-full items-center gap-0.5 sm:gap-1 overflow-x-auto rounded-xl p-1 sm:p-1.5">
+            {/* Smooth Autopilot Zoom Toggle */}
+            <button
+              type="button"
+              onClick={onToggleAutopilot}
+              aria-pressed={autopilot}
+              title="Autopilot umschalten (Leertaste)"
+              className={`flex h-10 shrink-0 items-center gap-1.5 sm:gap-2 rounded-lg px-3 sm:px-3.5 text-xs font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer ${
+                autopilot
+                  ? 'bg-[#FBF9F5] text-[#181614] hover:bg-white'
+                  : 'text-[#FBF9F5] hover:bg-white/[0.11] active:bg-white/[0.18]'
+              }`}
+            >
+              {autopilot ? (
+                <Pause className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              ) : (
+                <Play className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              )}
+              <span>Autopilot</span>
+            </button>
 
           {/* Sound Toggle (starts explicitly on user click) */}
           <button
@@ -227,8 +228,9 @@ export function GalleryControls({
           >
             <SettingsOffIcon className="h-4 w-4" />
           </button>
-        </div>
-      </nav>
+          </div>
+        </nav>
+      </div>
 
       {/* Discreet Restore Button when UI is hidden (normal gear) */}
       <button
