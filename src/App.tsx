@@ -35,6 +35,14 @@ export default function App() {
     canvasHandleRef.current?.zoomStep(-0.65);
   }, []);
 
+  const handleRotateLeft = useCallback(() => {
+    canvasHandleRef.current?.rotateStep(-Math.PI / 6);
+  }, []);
+
+  const handleRotateRight = useCallback(() => {
+    canvasHandleRef.current?.rotateStep(Math.PI / 6);
+  }, []);
+
   const handleToggleAutopilot = useCallback(() => {
     setShowHint(false);
     setAutopilot((prev) => !prev);
@@ -90,6 +98,12 @@ export default function App() {
       } else if (key === '-' || key === '_') {
         e.preventDefault();
         handleZoomOut();
+      } else if (key === 'q' || key === 'arrowleft') {
+        e.preventDefault();
+        handleRotateLeft();
+      } else if (key === 'e' || key === 'arrowright') {
+        e.preventDefault();
+        handleRotateRight();
       } else if (key === 'r') {
         e.preventDefault();
         handleRemix();
@@ -111,6 +125,8 @@ export default function App() {
     handleToggleAutopilot,
     handleZoomIn,
     handleZoomOut,
+    handleRotateLeft,
+    handleRotateRight,
     handleRemix,
     handleSaveImage,
   ]);
@@ -131,6 +147,8 @@ export default function App() {
         toastMessage={toastMessage}
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
+        onRotateLeft={handleRotateLeft}
+        onRotateRight={handleRotateRight}
         onToggleAutopilot={handleToggleAutopilot}
         onRemix={handleRemix}
         onSaveImage={handleSaveImage}

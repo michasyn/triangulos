@@ -3,6 +3,7 @@ import { PointerInput, TriangleFractalEngine } from '../art/fractalEngine';
 
 export interface ArtworkCanvasHandle {
   zoomStep: (deltaLevels: number) => void;
+  rotateStep: (deltaRadians: number) => void;
   remix: () => void;
   captureSnapshot: () => string | null;
 }
@@ -25,9 +26,9 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
   ) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const engineRef = useRef<TriangleFractalEngine | null>(null);
+    const wakeLoopRef = useRef<(() => void) | null>(null);
     const interactedRef = useRef(false);
 
-    // Pointer & multi-touch state stored in refs for zero-re-render 60 FPS loop
     const pointerRef = useRef<PointerInput>({
       x: 0,
       y: 0,
@@ -52,6 +53,14 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (!canvas || !engine) return;
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(deltaLevels, rect.width * 0.5, rect.height * 0.5);
+        wakeLoopRef.current?.();
+      },
+      rotateStep(deltaRadians: number) {
+        markInteracted();
+        const engine = engineRef.current;
+        if (!engine) return;
+        engine.queueRotation(deltaRadians);
+        wakeLoopRef.current?.();
       },
       remix() {
         markInteracted();
@@ -59,11 +68,26 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (!engine) return;
         const nextSeed = Math.floor(Math.random() * 900000) + 100000;
         engine.randomize(nextSeed);
+        wakeLoopRef.current?.();
       },
       captureSnapshot(): string | null {
         const canvas = canvasRef.current;
-        if (!canvas) return null;
+        const engine = engineRef.current;
+        if (!canvas || !engine) return null;
         try {
+          // Render an extra-crisp 2x high-resolution snapshot offscreen for gallery-grade PNG export
+          const exportDpr = 2;
+          const w = window.innerWidth;
+          const h = window.innerHeight;
+          const exportCanvas = document.createElement('canvas');
+          exportCanvas.width = Math.round(w * exportDpr);
+          exportCanvas.height = Math.round(h * exportDpr);
+          const exportCtx = exportCanvas.getContext('2d', { alpha: false });
+          if (exportCtx) {
+            exportCtx.setTransform(exportDpr, 0, 0, exportDpr, 0, 0);
+            engine.render(exportCtx);
+            return exportCanvas.toDataURL('image/png');
+          }
           return canvas.toDataURL('image/png');
         } catch {
           return null;
@@ -71,10 +95,11 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       },
     }));
 
-    // Sync autopilot flag directly to live engine without restarting animation loop
+    // Sync autopilot toggle and wake the render loop immediately if activated
     useEffect(() => {
       if (engineRef.current) {
         engineRef.current.autopilot = autopilot;
+        wakeLoopRef.current?.();
       }
     }, [autopilot]);
 
@@ -88,42 +113,128 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       engine.autopilot = autopilot;
       engineRef.current = engine;
 
-      // Respect OS reduced-motion preference
       const motionMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
       engine.reducedMotion = motionMedia.matches;
       const handleMotionChange = (ev: MediaQueryListEvent) => {
         engine.reducedMotion = ev.matches;
+        wakeLoop();
       };
       motionMedia.addEventListener('change', handleMotionChange);
 
-      // Crisp DPR-scaled viewport resize
-      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const computeLiveDpr = (w: number, h: number) => {
+        const area = w * h;
+        const maxLive = area > 1_400_000 ? 1.05 : 1.25;
+        return Math.min(window.devicePixelRatio || 1, maxLive);
+      };
+
+      let dpr = computeLiveDpr(window.innerWidth, window.innerHeight);
+      let rafId = 0;
+      let isLoopRunning = false;
+      let prevTime = performance.now();
+      let reportedDark = false;
+      let idleFrames = 0;
+
+      const renderFrame = (now: number) => {
+        rafId = 0;
+        if (document.hidden) {
+          isLoopRunning = false;
+          return;
+        }
+
+        const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+        prevTime = now;
+
+        pointerRef.current.vx *= 0.84;
+        pointerRef.current.vy *= 0.84;
+
+        engine.update(dt, pointerRef.current);
+
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        engine.render(ctx);
+        ctx.restore();
+
+        if (!reportedDark && engine.currentDarkness > 0.56) {
+          reportedDark = true;
+          onDarkBackgroundChange(true);
+        } else if (reportedDark && engine.currentDarkness < 0.44) {
+          reportedDark = false;
+          onDarkBackgroundChange(false);
+        }
+
+        // Sleep at 0% CPU once all springs, inertia, and fades have completely settled
+        if (engine.isIdle(pointerRef.current)) {
+          idleFrames += 1;
+          if (idleFrames >= 6) {
+            isLoopRunning = false;
+            return;
+          }
+        } else {
+          idleFrames = 0;
+        }
+
+        rafId = window.requestAnimationFrame(renderFrame);
+      };
+
+      const wakeLoop = () => {
+        idleFrames = 0;
+        if (!isLoopRunning && !document.hidden) {
+          isLoopRunning = true;
+          prevTime = performance.now();
+          rafId = window.requestAnimationFrame(renderFrame);
+        }
+      };
+      wakeLoopRef.current = wakeLoop;
+
       const syncSize = () => {
-        dpr = Math.min(window.devicePixelRatio || 1, 2);
         const w = window.innerWidth;
         const h = window.innerHeight;
+        dpr = computeLiveDpr(w, h);
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
         canvas.style.width = `${w}px`;
         canvas.style.height = `${h}px`;
         engine.resize(w, h);
+        wakeLoop();
       };
       syncSize();
       window.addEventListener('resize', syncSize);
 
-      // Interaction tracking (mouse drag, multi-touch pinch, velocity smoothing)
+      const onVisibilityChange = () => {
+        if (!document.hidden) {
+          wakeLoop();
+        } else if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          isLoopRunning = false;
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+
+      // Interaction tracking
       const activePointers = new Map<number, ActiveTouch>();
       let isMouseDragging = false;
+      let isMouseRotating = false;
       let dragStartX = 0;
       let dragStartY = 0;
       let dragMovedDist = 0;
       let lastMouseX = 0;
       let lastMouseY = 0;
+      let lastMouseAngle = 0;
       let lastPointerTime = performance.now();
 
       let lastPinchDist = 0;
       let lastPinchMidX = 0;
       let lastPinchMidY = 0;
+      let lastPinchAngle = 0;
+      let hasPinchAngle = false;
+
+      const normalizeAngleDelta = (delta: number): number => {
+        let d = delta;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        return d;
+      };
 
       const updatePointerVelocity = (x: number, y: number, isTouch: boolean) => {
         const now = performance.now();
@@ -149,7 +260,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       };
 
       const onPointerDown = (e: PointerEvent) => {
-        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
         markInteracted();
         canvas.setPointerCapture(e.pointerId);
 
@@ -158,12 +269,20 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const y = e.clientY - rect.top;
 
         if (e.pointerType === 'mouse') {
-          isMouseDragging = true;
           dragStartX = x;
           dragStartY = y;
           lastMouseX = x;
           lastMouseY = y;
           dragMovedDist = 0;
+
+          if (e.button === 2 || e.shiftKey) {
+            isMouseRotating = true;
+            isMouseDragging = false;
+            lastMouseAngle = Math.atan2(y - rect.height * 0.5, x - rect.width * 0.5);
+          } else {
+            isMouseDragging = true;
+            isMouseRotating = false;
+          }
           updatePointerVelocity(x, y, false);
         } else {
           activePointers.set(e.pointerId, { x, y });
@@ -178,9 +297,12 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
             lastPinchMidX = (pts[0].x + pts[1].x) * 0.5;
             lastPinchMidY = (pts[0].y + pts[1].y) * 0.5;
+            lastPinchAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+            hasPinchAngle = true;
             pointerRef.current.active = false;
           }
         }
+        wakeLoop();
       };
 
       const onPointerMove = (e: PointerEvent) => {
@@ -189,10 +311,22 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const y = e.clientY - rect.top;
 
         if (e.pointerType === 'mouse') {
-          // Hovering alone always moves the irregular triangles elastically
           updatePointerVelocity(x, y, false);
 
-          if (isMouseDragging) {
+          if (isMouseRotating) {
+            const cx = rect.width * 0.5;
+            const cy = rect.height * 0.5;
+            const angle = Math.atan2(y - cy, x - cx);
+            const distFromCenter = Math.hypot(x - cx, y - cy);
+            if (distFromCenter > 10) {
+              const angleDelta = normalizeAngleDelta(angle - lastMouseAngle);
+              engine.rotateImmediately(angleDelta);
+            }
+            lastMouseAngle = angle;
+            dragMovedDist += Math.hypot(x - lastMouseX, y - lastMouseY);
+            lastMouseX = x;
+            lastMouseY = y;
+          } else if (isMouseDragging) {
             const dx = x - lastMouseX;
             const dy = y - lastMouseY;
             lastMouseX = x;
@@ -200,6 +334,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             dragMovedDist += Math.hypot(dx, dy);
             engine.panByPixels(dx, dy);
           }
+          wakeLoop();
         } else if (activePointers.has(e.pointerId)) {
           const prev = activePointers.get(e.pointerId)!;
           const dx = x - prev.x;
@@ -208,7 +343,6 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           dragMovedDist += Math.hypot(dx, dy);
 
           if (activePointers.size === 1) {
-            // Single-finger touch simultaneously creates rich elastic ripples and gently pans
             updatePointerVelocity(x, y, true);
             engine.panByPixels(dx * 0.68, dy * 0.68);
           } else if (activePointers.size >= 2) {
@@ -216,16 +350,24 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
             const midX = (pts[0].x + pts[1].x) * 0.5;
             const midY = (pts[0].y + pts[1].y) * 0.5;
+            const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
 
             if (lastPinchDist > 8 && dist > 8) {
               const zoomDelta = Math.log2(dist / lastPinchDist);
               engine.applyImmediateZoom(zoomDelta, midX, midY);
               engine.panByPixels(midX - lastPinchMidX, midY - lastPinchMidY);
+              if (hasPinchAngle && lastPinchDist > 14 && dist > 14) {
+                const angleDelta = normalizeAngleDelta(angle - lastPinchAngle);
+                engine.rotateImmediately(angleDelta);
+              }
             }
             lastPinchDist = dist;
             lastPinchMidX = midX;
             lastPinchMidY = midY;
+            lastPinchAngle = angle;
+            hasPinchAngle = true;
           }
+          wakeLoop();
         }
       };
 
@@ -235,10 +377,12 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const y = e.clientY - rect.top;
 
         if (e.pointerType === 'mouse') {
-          if (isMouseDragging && dragMovedDist < 8) {
+          if (isMouseDragging && !isMouseRotating && dragMovedDist < 8) {
             engine.triggerPulse(dragStartX, dragStartY, 1.0);
           }
           isMouseDragging = false;
+          isMouseRotating = false;
+          wakeLoop();
         } else {
           const wasSingleTap = activePointers.size === 1 && dragMovedDist < 12;
           activePointers.delete(e.pointerId);
@@ -249,6 +393,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           if (activePointers.size === 0) {
             pointerRef.current.active = false;
             lastPinchDist = 0;
+            hasPinchAngle = false;
           } else if (activePointers.size === 1) {
             const remaining = Array.from(activePointers.values())[0];
             pointerRef.current.x = remaining.x;
@@ -256,20 +401,28 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             pointerRef.current.vx = 0;
             pointerRef.current.vy = 0;
             lastPinchDist = 0;
+            hasPinchAngle = false;
           }
+          wakeLoop();
         }
       };
 
       const onPointerLeave = (e: PointerEvent) => {
-        if (e.pointerType === 'mouse' && !isMouseDragging) {
+        if (e.pointerType === 'mouse' && !isMouseDragging && !isMouseRotating) {
           pointerRef.current.active = false;
+          wakeLoop();
         }
+      };
+
+      const onContextMenu = (e: MouseEvent) => {
+        e.preventDefault();
       };
 
       const onDoubleClick = (e: MouseEvent) => {
         markInteracted();
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(0.82, e.clientX - rect.left, e.clientY - rect.top);
+        wakeLoop();
       };
 
       const onWheel = (e: WheelEvent) => {
@@ -279,7 +432,6 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
 
-        // Normalize across pixel, line, and trackpad pinch gestures
         let delta = -e.deltaY;
         if (e.deltaMode === 1) delta *= 24;
         if (e.deltaMode === 2) delta *= 300;
@@ -287,6 +439,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const zoomStep = Math.max(-0.55, Math.min(0.55, delta * sensitivity));
 
         engine.queueZoom(zoomStep, x, y);
+        wakeLoop();
       };
 
       canvas.addEventListener('pointerdown', onPointerDown);
@@ -294,52 +447,25 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       canvas.addEventListener('pointerup', onPointerUpOrCancel);
       canvas.addEventListener('pointercancel', onPointerUpOrCancel);
       canvas.addEventListener('pointerleave', onPointerLeave);
+      canvas.addEventListener('contextmenu', onContextMenu);
       canvas.addEventListener('dblclick', onDoubleClick);
       canvas.addEventListener('wheel', onWheel, { passive: false });
 
-      // Main 60 FPS animation loop
-      let rafId = 0;
-      let prevTime = performance.now();
-      let reportedDark = false;
-
-      const frame = (now: number) => {
-        const dt = (now - prevTime) / 1000;
-        prevTime = now;
-
-        // Decay stale pointer velocity cleanly when mouse stops moving
-        pointerRef.current.vx *= 0.84;
-        pointerRef.current.vy *= 0.84;
-
-        engine.update(dt, pointerRef.current);
-
-        ctx.save();
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        engine.render(ctx);
-        ctx.restore();
-
-        // Notify UI only when crossing light/dark threshold (with smooth hysteresis)
-        if (!reportedDark && engine.currentDarkness > 0.56) {
-          reportedDark = true;
-          onDarkBackgroundChange(true);
-        } else if (reportedDark && engine.currentDarkness < 0.44) {
-          reportedDark = false;
-          onDarkBackgroundChange(false);
-        }
-
-        rafId = window.requestAnimationFrame(frame);
-      };
-
-      rafId = window.requestAnimationFrame(frame);
+      // Render initial frame
+      wakeLoop();
 
       return () => {
-        window.cancelAnimationFrame(rafId);
+        if (rafId) window.cancelAnimationFrame(rafId);
+        wakeLoopRef.current = null;
         window.removeEventListener('resize', syncSize);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
         motionMedia.removeEventListener('change', handleMotionChange);
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         canvas.removeEventListener('pointerup', onPointerUpOrCancel);
         canvas.removeEventListener('pointercancel', onPointerUpOrCancel);
         canvas.removeEventListener('pointerleave', onPointerLeave);
+        canvas.removeEventListener('contextmenu', onContextMenu);
         canvas.removeEventListener('dblclick', onDoubleClick);
         canvas.removeEventListener('wheel', onWheel);
       };

@@ -7,6 +7,8 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
 } from 'lucide-react';
 
 interface GalleryControlsProps {
@@ -17,6 +19,8 @@ interface GalleryControlsProps {
   toastMessage: string | null;
   onZoomIn: () => void;
   onZoomOut: () => void;
+  onRotateLeft: () => void;
+  onRotateRight: () => void;
   onToggleAutopilot: () => void;
   onRemix: () => void;
   onSaveImage: () => void;
@@ -31,6 +35,8 @@ export function GalleryControls({
   toastMessage,
   onZoomIn,
   onZoomOut,
+  onRotateLeft,
+  onRotateRight,
   onToggleAutopilot,
   onRemix,
   onSaveImage,
@@ -83,14 +89,14 @@ export function GalleryControls({
         }`}
       >
         <p className="inline-block rounded-md bg-[#FBF9F5]/82 px-3 py-1 text-xs font-normal tracking-wide text-[#57534E] backdrop-blur-sm text-balance">
-          Zoomen mit Mausrad oder Fingern · Darüberfahren bewegt das Netz
+          Zoomen, Ziehen &amp; Drehen · Darüberfahren bewegt das Netz
         </p>
       </div>
 
       {/* Floating Archival Gallery Control Bar (bottom-center) */}
       <nav
         aria-label="Steuerung des Kunstwerks"
-        className={`fixed bottom-5 left-1/2 z-20 max-w-[calc(100vw-20px)] -translate-x-1/2 gallery-transition ${
+        className={`fixed bottom-5 left-1/2 z-20 max-w-[calc(100vw-16px)] -translate-x-1/2 gallery-transition ${
           controlsVisible
             ? 'opacity-100 translate-y-0 pointer-events-auto'
             : 'opacity-0 translate-y-4 pointer-events-none'
@@ -103,7 +109,7 @@ export function GalleryControls({
             onClick={onZoomOut}
             aria-label="Herauszoomen"
             title="Herauszoomen (−)"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#1C1917] hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
+            className="flex h-9 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg text-[#1C1917] hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
           >
             <Minus className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -114,9 +120,31 @@ export function GalleryControls({
             onClick={onZoomIn}
             aria-label="Hineinzoomen"
             title="Hineinzoomen (+)"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#1C1917] hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
+            className="flex h-9 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg text-[#1C1917] hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
           >
             <Plus className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+
+          {/* Rotate Counter-Clockwise */}
+          <button
+            type="button"
+            onClick={onRotateLeft}
+            aria-label="Nach links drehen"
+            title="Links drehen (Q)"
+            className="flex h-9 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg text-[#1C1917] hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={1.75} />
+          </button>
+
+          {/* Rotate Clockwise */}
+          <button
+            type="button"
+            onClick={onRotateRight}
+            aria-label="Nach rechts drehen"
+            title="Rechts drehen (E)"
+            className="flex h-9 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg text-[#1C1917] hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
+          >
+            <RotateCw className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={1.75} />
           </button>
 
           <div className="mx-0.5 h-5 w-px shrink-0 bg-stone-900/12" aria-hidden="true" />
@@ -127,7 +155,7 @@ export function GalleryControls({
             onClick={onToggleAutopilot}
             aria-pressed={autopilot}
             title="Autopilot umschalten (Leertaste)"
-            className={`flex h-10 shrink-0 items-center gap-1.5 sm:gap-2 rounded-lg px-3 sm:px-3.5 text-xs font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer ${
+            className={`flex h-9 sm:h-10 shrink-0 items-center gap-1.5 sm:gap-2 rounded-lg px-2.5 sm:px-3.5 text-xs font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer ${
               autopilot
                 ? 'bg-[#1C1917] text-[#FBF9F5] hover:bg-[#2E2A27]'
                 : 'text-[#1C1917] hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12]'
@@ -147,7 +175,7 @@ export function GalleryControls({
             onClick={onRemix}
             aria-label="Neue Komposition"
             title="Neue Komposition (R)"
-            className="flex h-10 w-10 sm:w-auto shrink-0 items-center justify-center gap-2 rounded-lg sm:px-3 text-xs font-medium text-[#1C1917] whitespace-nowrap hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
+            className="flex h-9 w-8 sm:h-10 sm:w-auto shrink-0 items-center justify-center gap-2 rounded-lg sm:px-3 text-xs font-medium text-[#1C1917] whitespace-nowrap hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             <span className="hidden sm:inline">Neu</span>
@@ -159,7 +187,7 @@ export function GalleryControls({
             onClick={onSaveImage}
             aria-label="Aktuellen Ausschnitt als Bild speichern"
             title="Als PNG speichern (S)"
-            className="flex h-10 w-10 sm:w-auto shrink-0 items-center justify-center gap-2 rounded-lg sm:px-3 text-xs font-medium text-[#1C1917] whitespace-nowrap hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
+            className="flex h-9 w-8 sm:h-10 sm:w-auto shrink-0 items-center justify-center gap-2 rounded-lg sm:px-3 text-xs font-medium text-[#1C1917] whitespace-nowrap hover:bg-stone-900/[0.07] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             <span className="hidden sm:inline">Speichern</span>
@@ -173,7 +201,7 @@ export function GalleryControls({
             onClick={onToggleControls}
             aria-label="Steuerung ausblenden"
             title="Steuerung ausblenden (H)"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-stone-900/[0.07] hover:text-[#1C1917] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
+            className="flex h-9 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg text-[#57534E] hover:bg-stone-900/[0.07] hover:text-[#1C1917] active:bg-stone-900/[0.12] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1C1917] transition-colors cursor-pointer"
           >
             <EyeOff className="h-4 w-4" strokeWidth={1.75} />
           </button>

@@ -30,6 +30,10 @@ export class MeshPhysics {
     this.levels.clear();
   }
 
+  public isIdle(): boolean {
+    return this.levels.size === 0;
+  }
+
   public pruneDistantLevels(minLevel: number, maxLevel: number): void {
     for (const lvl of this.levels.keys()) {
       if (lvl < minLevel || lvl > maxLevel) {
