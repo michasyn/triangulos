@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { PointerInput, TriangleFractalEngine } from '../art/fractalEngine';
+import { TriangulosSoundEngine } from '../art/soundEngine';
 
 export interface ArtworkCanvasHandle {
   zoomStep: (deltaLevels: number) => void;
@@ -10,6 +11,7 @@ export interface ArtworkCanvasHandle {
 
 interface ArtworkCanvasProps {
   autopilot: boolean;
+  soundEngine: TriangulosSoundEngine;
   onFirstInteraction: () => void;
   onDarkBackgroundChange: (isDark: boolean) => void;
 }
@@ -21,11 +23,13 @@ interface ActiveTouch {
 
 export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>(
   function ArtworkCanvas(
-    { autopilot, onFirstInteraction, onDarkBackgroundChange },
+    { autopilot, soundEngine, onFirstInteraction, onDarkBackgroundChange },
     ref
   ) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const engineRef = useRef<TriangleFractalEngine | null>(null);
+    const soundRef = useRef<TriangulosSoundEngine>(soundEngine);
+    soundRef.current = soundEngine;
     const wakeLoopRef = useRef<(() => void) | null>(null);
     const interactedRef = useRef(false);
 
@@ -53,6 +57,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (!canvas || !engine) return;
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(deltaLevels, rect.width * 0.5, rect.height * 0.5);
+        soundRef.current.notifyManualZoom(520);
         wakeLoopRef.current?.();
       },
       rotateStep(deltaRadians: number) {
@@ -95,12 +100,13 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       },
     }));
 
-    // Sync autopilot toggle and wake the render loop immediately if activated
+    // Sync autopilot toggle (visual engine + zoom bass) and wake the render loop immediately
     useEffect(() => {
       if (engineRef.current) {
         engineRef.current.autopilot = autopilot;
         wakeLoopRef.current?.();
       }
+      soundRef.current.setAutopilotActive(autopilot);
     }, [autopilot]);
 
     useEffect(() => {
@@ -141,13 +147,20 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           return;
         }
 
-        const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+        // During calm idle rotation with no active interaction/springs, 30fps stays silky at half the CPU
+        if (engine.isPassiveIdleDrift(pointerRef.current) && now - prevTime < 31) {
+          rafId = window.requestAnimationFrame(renderFrame);
+          return;
+        }
+
+        const dt = Math.min(0.06, Math.max(0.001, (now - prevTime) / 1000));
         prevTime = now;
 
         pointerRef.current.vx *= 0.84;
         pointerRef.current.vy *= 0.84;
 
         engine.update(dt, pointerRef.current);
+        soundRef.current.setEngineZoomMoving(engine.isActivelyZooming());
 
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -162,7 +175,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           onDarkBackgroundChange(false);
         }
 
-        // Sleep at 0% CPU once all springs, inertia, and fades have completely settled
+        // Sleep at 0% CPU under prefers-reduced-motion once settled
         if (engine.isIdle(pointerRef.current)) {
           idleFrames += 1;
           if (idleFrames >= 6) {
@@ -201,6 +214,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       window.addEventListener('resize', syncSize);
 
       const onVisibilityChange = () => {
+        soundRef.current.setPageHidden(document.hidden);
         if (!document.hidden) {
           wakeLoop();
         } else if (rafId) {
@@ -220,6 +234,9 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       let dragMovedDist = 0;
       let lastMouseX = 0;
       let lastMouseY = 0;
+      let lastHoverX = 0;
+      let lastHoverY = 0;
+      let hasHoverPos = false;
       let lastMouseAngle = 0;
       let lastPointerTime = performance.now();
 
@@ -274,6 +291,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           lastMouseX = x;
           lastMouseY = y;
           dragMovedDist = 0;
+          soundRef.current.resetPanGesture();
 
           if (e.button === 2 || e.shiftKey) {
             isMouseRotating = true;
@@ -289,6 +307,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           dragStartX = x;
           dragStartY = y;
           dragMovedDist = 0;
+          soundRef.current.resetPanGesture();
 
           if (activePointers.size === 1) {
             updatePointerVelocity(x, y, true);
@@ -311,9 +330,8 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const y = e.clientY - rect.top;
 
         if (e.pointerType === 'mouse') {
-          updatePointerVelocity(x, y, false);
-
           if (isMouseRotating) {
+            updatePointerVelocity(x, y, false);
             const cx = rect.width * 0.5;
             const cy = rect.height * 0.5;
             const angle = Math.atan2(y - cy, x - cx);
@@ -326,13 +344,31 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             dragMovedDist += Math.hypot(x - lastMouseX, y - lastMouseY);
             lastMouseX = x;
             lastMouseY = y;
+            hasHoverPos = false;
           } else if (isMouseDragging) {
             const dx = x - lastMouseX;
             const dy = y - lastMouseY;
             lastMouseX = x;
             lastMouseY = y;
-            dragMovedDist += Math.hypot(dx, dy);
-            engine.panByPixels(dx, dy);
+            const stepDist = Math.hypot(dx, dy);
+            dragMovedDist += stepDist;
+            // Ignore tiny click micro-jitter so tapping to distort triangles never pans or pauses rotation
+            if (dragMovedDist >= 5) {
+              updatePointerVelocity(x, y, false);
+              engine.panByPixels(dx, dy);
+              soundRef.current.notifyPanMove(stepDist);
+            }
+            hasHoverPos = false;
+          } else {
+            updatePointerVelocity(x, y, false);
+            // Cursor gliding over triangles: distort mesh & trigger musically paced chimes (ta01–ta16)
+            const stepDist = hasHoverPos ? Math.hypot(x - lastHoverX, y - lastHoverY) : 0;
+            lastHoverX = x;
+            lastHoverY = y;
+            hasHoverPos = true;
+            const speed = Math.hypot(pointerRef.current.vx, pointerRef.current.vy);
+            const normX = x / Math.max(1, rect.width);
+            soundRef.current.notifyTriangleTouchMove(normX, speed, stepDist);
           }
           wakeLoop();
         } else if (activePointers.has(e.pointerId)) {
@@ -340,11 +376,16 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           const dx = x - prev.x;
           const dy = y - prev.y;
           activePointers.set(e.pointerId, { x, y });
-          dragMovedDist += Math.hypot(dx, dy);
+          const stepDist = Math.hypot(dx, dy);
+          dragMovedDist += stepDist;
 
           if (activePointers.size === 1) {
-            updatePointerVelocity(x, y, true);
-            engine.panByPixels(dx * 0.68, dy * 0.68);
+            // Ignore sub-threshold thumb wobble during a single tap so idle rotation keeps flowing
+            if (dragMovedDist >= 8) {
+              updatePointerVelocity(x, y, true);
+              engine.panByPixels(dx * 0.68, dy * 0.68);
+              soundRef.current.notifyPanMove(stepDist);
+            }
           } else if (activePointers.size >= 2) {
             const pts = Array.from(activePointers.values());
             const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -355,7 +396,14 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             if (lastPinchDist > 8 && dist > 8) {
               const zoomDelta = Math.log2(dist / lastPinchDist);
               engine.applyImmediateZoom(zoomDelta, midX, midY);
+              if (Math.abs(zoomDelta) > 0.0018) {
+                soundRef.current.notifyManualZoom(360);
+              }
+              const panStep = Math.hypot(midX - lastPinchMidX, midY - lastPinchMidY);
               engine.panByPixels(midX - lastPinchMidX, midY - lastPinchMidY);
+              if (panStep > 0.5) {
+                soundRef.current.notifyPanMove(panStep * 0.6);
+              }
               if (hasPinchAngle && lastPinchDist > 14 && dist > 14) {
                 const angleDelta = normalizeAngleDelta(angle - lastPinchAngle);
                 engine.rotateImmediately(angleDelta);
@@ -379,9 +427,11 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (e.pointerType === 'mouse') {
           if (isMouseDragging && !isMouseRotating && dragMovedDist < 8) {
             engine.triggerPulse(dragStartX, dragStartY, 1.0);
+            soundRef.current.playTriangleTap(dragStartX / Math.max(1, rect.width));
           }
           isMouseDragging = false;
           isMouseRotating = false;
+          soundRef.current.resetPanGesture();
           wakeLoop();
         } else {
           const wasSingleTap = activePointers.size === 1 && dragMovedDist < 12;
@@ -389,11 +439,13 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
 
           if (wasSingleTap && e.type === 'pointerup') {
             engine.triggerPulse(x, y, 1.15);
+            soundRef.current.playTriangleTap(x / Math.max(1, rect.width));
           }
           if (activePointers.size === 0) {
             pointerRef.current.active = false;
             lastPinchDist = 0;
             hasPinchAngle = false;
+            soundRef.current.resetPanGesture();
           } else if (activePointers.size === 1) {
             const remaining = Array.from(activePointers.values())[0];
             pointerRef.current.x = remaining.x;
@@ -410,6 +462,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       const onPointerLeave = (e: PointerEvent) => {
         if (e.pointerType === 'mouse' && !isMouseDragging && !isMouseRotating) {
           pointerRef.current.active = false;
+          hasHoverPos = false;
           wakeLoop();
         }
       };
@@ -422,6 +475,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         markInteracted();
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(0.82, e.clientX - rect.left, e.clientY - rect.top);
+        soundRef.current.notifyManualZoom(640);
         wakeLoop();
       };
 
@@ -439,6 +493,9 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const zoomStep = Math.max(-0.55, Math.min(0.55, delta * sensitivity));
 
         engine.queueZoom(zoomStep, x, y);
+        if (Math.abs(zoomStep) > 0.001) {
+          soundRef.current.notifyManualZoom(420);
+        }
         wakeLoop();
       };
 

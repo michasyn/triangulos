@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { TriangulosSoundEngine } from './art/soundEngine';
 import { ArtworkCanvas, ArtworkCanvasHandle } from './components/ArtworkCanvas';
 import { GalleryControls } from './components/GalleryControls';
 
 export default function App() {
   const canvasHandleRef = useRef<ArtworkCanvasHandle | null>(null);
+  const soundEngineRef = useRef<TriangulosSoundEngine | null>(null);
+  if (!soundEngineRef.current) {
+    soundEngineRef.current = new TriangulosSoundEngine();
+  }
   const toastTimerRef = useRef<number | null>(null);
 
   const [autopilot, setAutopilot] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const soundEnabledRef = useRef(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showHint, setShowHint] = useState(true);
   const [isDarkBackground, setIsDarkBackground] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      soundEngineRef.current?.dispose();
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -46,6 +59,14 @@ export default function App() {
   const handleToggleAutopilot = useCallback(() => {
     setShowHint(false);
     setAutopilot((prev) => !prev);
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    setShowHint(false);
+    const next = !soundEnabledRef.current;
+    soundEnabledRef.current = next;
+    soundEngineRef.current?.setEnabled(next);
+    setSoundEnabled(next);
   }, []);
 
   const handleRemix = useCallback(() => {
@@ -104,6 +125,9 @@ export default function App() {
       } else if (key === 'e' || key === 'arrowright') {
         e.preventDefault();
         handleRotateRight();
+      } else if (key === 'm') {
+        e.preventDefault();
+        handleToggleSound();
       } else if (key === 'r') {
         e.preventDefault();
         handleRemix();
@@ -123,6 +147,7 @@ export default function App() {
   }, [
     handleToggleControls,
     handleToggleAutopilot,
+    handleToggleSound,
     handleZoomIn,
     handleZoomOut,
     handleRotateLeft,
@@ -136,20 +161,21 @@ export default function App() {
       <ArtworkCanvas
         ref={canvasHandleRef}
         autopilot={autopilot}
+        soundEngine={soundEngineRef.current}
         onFirstInteraction={handleFirstInteraction}
         onDarkBackgroundChange={setIsDarkBackground}
       />
       <GalleryControls
         autopilot={autopilot}
+        soundEnabled={soundEnabled}
         controlsVisible={controlsVisible}
         showHint={showHint}
         isDarkBackground={isDarkBackground}
         toastMessage={toastMessage}
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
-        onRotateLeft={handleRotateLeft}
-        onRotateRight={handleRotateRight}
         onToggleAutopilot={handleToggleAutopilot}
+        onToggleSound={handleToggleSound}
         onRemix={handleRemix}
         onSaveImage={handleSaveImage}
         onToggleControls={handleToggleControls}

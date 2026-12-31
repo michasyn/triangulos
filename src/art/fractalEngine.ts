@@ -122,9 +122,13 @@ export class TriangleFractalEngine {
   private paperScrollX = 0;
   private paperScrollY = 0;
 
-  // Rotation & 3D parallax depth state
+  // Rotation, cascaded elastic depth-lag springs & 3D parallax state
   private rotation = 0;
   private pendingRotationDelta = 0;
+  private timeSinceInteraction = 2.5;
+  // 4 depth stages: [0]=foreground anchor, [1]=mid, [2]=deep, [3]=abyss
+  private rotStageAngles = [0, 0, 0, 0];
+  private rotStageVels = [0, 0, 0, 0];
   private panParallaxX = 0;
   private panParallaxY = 0;
   private targetTiltX = 0;
@@ -207,6 +211,9 @@ export class TriangleFractalEngine {
     this.paperScrollY = 0;
     this.rotation = 0;
     this.pendingRotationDelta = 0;
+    this.timeSinceInteraction = 2.5;
+    this.rotStageAngles = [0, 0, 0, 0];
+    this.rotStageVels = [0, 0, 0, 0];
     this.panParallaxX = 0;
     this.panParallaxY = 0;
     this.targetTiltX = 0;
@@ -233,10 +240,10 @@ export class TriangleFractalEngine {
   }
 
   /**
-   * Returns true when no motion, inertia, autopilot, 3D settling, or spring rebound is active,
-   * allowing the animation loop to sleep at 0% CPU until the next user interaction.
+   * Returns true when all user interactions, springs, elastic rotational rebounds, and fades
+   * have settled into calm idle drift (30fps low-CPU cadence, or 0% CPU under reducedMotion).
    */
-  public isIdle(pointer: PointerInput): boolean {
+  public isPassiveIdleDrift(pointer: PointerInput): boolean {
     if (this.autopilot) return false;
     if (this.fadeInProgress < 1) return false;
     if (Math.abs(this.pendingZoomDelta) > 1e-4) return false;
@@ -249,10 +256,30 @@ export class TriangleFractalEngine {
     ) {
       return false;
     }
+    // Keep crisp 60fps while cascaded depth rotation springs are actively rebounding after user action
+    if (!this.reducedMotion) {
+      for (let i = 1; i <= 3; i++) {
+        if (Math.abs(this.rotStageVels[i]) > 0.085) return false;
+      }
+      if (this.timeSinceInteraction < 2.1) return false;
+    }
     if (this.pulses.length > 0) return false;
     if (!this.physics.isIdle()) return false;
     if (pointer.active && Math.hypot(pointer.vx, pointer.vy) > 4) return false;
     return true;
+  }
+
+  /**
+   * Under prefers-reduced-motion, sleeps completely at 0% CPU once settled.
+   * Otherwise stays gently alive for slow clockwise idle rotation.
+   */
+  public isIdle(pointer: PointerInput): boolean {
+    if (!this.reducedMotion) return false;
+    return this.isPassiveIdleDrift(pointer);
+  }
+
+  public isActivelyZooming(): boolean {
+    return Math.abs(this.pendingZoomDelta) > 0.008;
   }
 
   private ensureVertBuffers(count: number, rows: number): void {
@@ -283,7 +310,84 @@ export class TriangleFractalEngine {
   }
 
   /**
-   * Computes continuous 3D depth-parallax shift, perspective scale, and helical rotation
+   * Samples the continuous, time-delayed elastic rotation angle for any stratum depth `relDepth`
+   * via C1-smooth Catmull-Rom interpolation across the 4 cascaded spring stages.
+   */
+  private sampleDelayedRotation(relDepth: number): number {
+    if (this.reducedMotion) return this.rotation;
+
+    const s = Math.max(0, Math.min(3, relDepth + 0.5));
+    const idx = Math.min(2, Math.floor(s));
+    const t = s - idx;
+
+    const a = this.rotStageAngles;
+    const p0 = a[Math.max(0, idx - 1)];
+    const p1 = a[idx];
+    const p2 = a[Math.min(3, idx + 1)];
+    const p3 = a[Math.min(3, idx + 2)];
+
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const interpAngle =
+      0.5 *
+      (2 * p1 +
+        (-p0 + p2) * t +
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+        (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+
+    return interpAngle + relDepth * 0.075;
+  }
+
+  /**
+   * Steps the 3 cascaded underdamped rotational springs (mid -> deep -> abyss)
+   * so foreground leads immediately and deeper layers trail with elastic rebound.
+   */
+  private stepRotationalSpringChain(dt: number): void {
+    this.rotStageAngles[0] = this.rotation;
+    this.rotStageVels[0] = 0;
+
+    if (this.reducedMotion) {
+      this.rotStageAngles[1] = this.rotation;
+      this.rotStageAngles[2] = this.rotation;
+      this.rotStageAngles[3] = this.rotation;
+      this.rotStageVels[1] = 0;
+      this.rotStageVels[2] = 0;
+      this.rotStageVels[3] = 0;
+      return;
+    }
+
+    // Progressively softer underdamped springs create a tangible depth wave & elastic overshoot
+    const stiffness = [0, 28, 17.5, 11.5];
+    const damping = [0, 4.5, 3.3, 2.55];
+    const maxLagPerStage = 0.44;
+
+    const subSteps = 2;
+    const subDt = Math.min(dt, 0.04) / subSteps;
+
+    for (let step = 0; step < subSteps; step++) {
+      for (let i = 1; i <= 3; i++) {
+        const target = this.rotStageAngles[i - 1];
+        const disp = this.rotStageAngles[i] - target;
+        const accel = -stiffness[i] * disp - damping[i] * this.rotStageVels[i];
+
+        this.rotStageVels[i] += accel * subDt;
+        this.rotStageAngles[i] += this.rotStageVels[i] * subDt;
+
+        // Softly bound max inter-layer lag so rapid twists stay visually cohesive
+        const newDisp = this.rotStageAngles[i] - target;
+        if (newDisp > maxLagPerStage) {
+          this.rotStageAngles[i] = target + maxLagPerStage;
+          this.rotStageVels[i] *= 0.72;
+        } else if (newDisp < -maxLagPerStage) {
+          this.rotStageAngles[i] = target - maxLagPerStage;
+          this.rotStageVels[i] *= 0.72;
+        }
+      }
+    }
+  }
+
+  /**
+   * Computes continuous 3D depth-parallax shift, perspective scale, and time-delayed elastic rotation
    * for a stratum at `relDepth`. Strictly continuous across integer wrap boundaries!
    */
   private getStratumProjection(
@@ -318,9 +422,8 @@ export class TriangleFractalEngine {
       cy +
       depthLever * (this.panParallaxY * 0.95 + this.viewTiltY * tiltSpan);
 
-    // Subtle helical 3D depth twist across layers (continuous in relDepth -> zero jump!)
-    const twistPerLayer = this.reducedMotion ? 0 : 0.085;
-    const angle = this.rotation + relDepth * twistPerLayer;
+    // Time-delayed, elastically rebounding layer rotation (continuous in relDepth -> zero jump!)
+    const angle = this.sampleDelayedRotation(relDepth);
 
     return {
       cellPx,
@@ -333,24 +436,31 @@ export class TriangleFractalEngine {
   }
 
   public queueZoom(deltaLevels: number, focusScreenX: number, focusScreenY: number): void {
+    this.timeSinceInteraction = 0;
     this.pendingZoomDelta += deltaLevels;
     this.zoomFocusX = focusScreenX;
     this.zoomFocusY = focusScreenY;
   }
 
   public queueRotation(deltaRadians: number): void {
+    this.timeSinceInteraction = 0;
     this.pendingRotationDelta += deltaRadians;
   }
 
   public rotateImmediately(deltaRadians: number): void {
+    this.timeSinceInteraction = 0;
     this.rotation += deltaRadians;
   }
 
   public applyImmediateZoom(deltaLevels: number, focusScreenX: number, focusScreenY: number): void {
+    this.timeSinceInteraction = 0;
     this.performZoom(deltaLevels, focusScreenX, focusScreenY);
   }
 
   public panByPixels(dxPx: number, dyPx: number): void {
+    if (!this.autopilot) {
+      this.timeSinceInteraction = 0;
+    }
     const unitPx = this.getBaseCellPx() * Math.pow(SCALE_STEP, this.fracZoom);
     // Counter-rotate screen drag vector so panning always follows hand/mouse direction naturally
     const cosR = Math.cos(-this.rotation);
@@ -714,6 +824,7 @@ export class TriangleFractalEngine {
     }
 
     if (this.autopilot) {
+      this.timeSinceInteraction = 0;
       const zoomSpeed = this.reducedMotion ? 0.14 : 0.27;
       const wanderX =
         this.width * 0.5 +
@@ -728,7 +839,25 @@ export class TriangleFractalEngine {
         Math.cos(this.elapsedTime * 0.19) * 14 * safeDt,
         Math.sin(this.elapsedTime * 0.15) * 12 * safeDt
       );
+    } else if (!this.reducedMotion) {
+      const pointerMoving = pointer.active && Math.hypot(pointer.vx, pointer.vy) > 2.5;
+      if (pointerMoving) {
+        this.timeSinceInteraction = 0;
+      } else {
+        this.timeSinceInteraction = Math.min(10, this.timeSinceInteraction + safeDt);
+      }
+
+      // Gentle clockwise rotation when idle with subtle breathing swell
+      // so stacked layers softly drift and trail each other in calm motion
+      const idleBlend = smoothstep(0.45, 2.0, this.timeSinceInteraction);
+      if (idleBlend > 0) {
+        const breath = 1 + Math.sin(this.elapsedTime * 0.65) * 0.28;
+        this.rotation += 0.042 * breath * idleBlend * safeDt;
+      }
     }
+
+    // Advance cascaded elastic depth-lag rotational springs
+    this.stepRotationalSpringChain(safeDt);
 
     for (let i = this.pulses.length - 1; i >= 0; i--) {
       this.pulses[i].age += safeDt;

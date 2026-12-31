@@ -29,11 +29,11 @@
 }
 
 .gallery-surface {
-  background-color: rgba(251, 249, 245, 0.88);
+  background-color: rgba(24, 22, 20, 0.88);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(28, 25, 23, 0.12);
-  box-shadow: 0 8px 30px rgba(28, 25, 23, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.34);
 }
 
 .gallery-transition {
