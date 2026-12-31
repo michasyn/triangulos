@@ -391,6 +391,26 @@ export class TriangleFractalEngine {
   }
 
   /**
+   * Advances each active stratum's steady depth-graded clockwise parallax angle
+   * (foreground glides smoothly faster, deeper strata progressively slower, newly
+   * emerging distant strata start cleanly at 0°).
+   */
+  private stepDepthParallaxRotation(dt: number, weight: number): void {
+    if (weight <= 0) return;
+    for (let offset = -2; offset <= 4; offset++) {
+      const relDepth = offset - this.fracZoom;
+      const emergenceFade = 1 - smoothstep(1.35, 2.26, relDepth);
+      if (emergenceFade <= 0) continue;
+      const extraSpeed = 0.044 * Math.exp(-0.55 * (relDepth + 0.5)) * emergenceFade;
+      if (extraSpeed > 1e-5) {
+        const lvl = this.baseLevel + offset;
+        const prev = this.levelParallaxAngle.get(lvl) ?? 0;
+        this.levelParallaxAngle.set(lvl, prev + extraSpeed * weight * dt);
+      }
+    }
+  }
+
+  /**
    * Computes continuous 3D depth-parallax shift, perspective scale, and time-delayed elastic rotation
    * for a stratum at `relDepth`. Strictly continuous across integer wrap boundaries!
    */
@@ -833,7 +853,6 @@ export class TriangleFractalEngine {
     }
 
     if (this.autopilot) {
-      this.timeSinceInteraction = 0;
       const zoomSpeed = this.reducedMotion ? 0.14 : 0.27;
       const wanderX =
         this.width * 0.5 +
@@ -848,6 +867,12 @@ export class TriangleFractalEngine {
         Math.cos(this.elapsedTime * 0.19) * 14 * safeDt,
         Math.sin(this.elapsedTime * 0.15) * 12 * safeDt
       );
+
+      // Keep the same steady depth-graded clockwise parallax rotation active during Autopilot
+      if (!this.reducedMotion) {
+        this.timeSinceInteraction = Math.min(10, this.timeSinceInteraction + safeDt);
+        this.stepDepthParallaxRotation(safeDt, 1);
+      }
     } else if (!this.reducedMotion) {
       // Only active camera gestures (zoom, pan, manual rotation) pause idle rotation;
       // hovering, touching, or tapping to distort triangles lets the steady clockwise rotation continue smoothly.
@@ -858,18 +883,7 @@ export class TriangleFractalEngine {
       const idleBlend = smoothstep(0.45, 2.0, this.timeSinceInteraction);
       if (idleBlend > 0) {
         this.rotation += 0.018 * idleBlend * safeDt;
-
-        for (let offset = -2; offset <= 4; offset++) {
-          const relDepth = offset - this.fracZoom;
-          const emergenceFade = 1 - smoothstep(1.35, 2.26, relDepth);
-          if (emergenceFade <= 0) continue;
-          const extraSpeed = 0.044 * Math.exp(-0.55 * (relDepth + 0.5)) * emergenceFade;
-          if (extraSpeed > 1e-5) {
-            const lvl = this.baseLevel + offset;
-            const prev = this.levelParallaxAngle.get(lvl) ?? 0;
-            this.levelParallaxAngle.set(lvl, prev + extraSpeed * idleBlend * safeDt);
-          }
-        }
+        this.stepDepthParallaxRotation(safeDt, idleBlend);
       }
     }
 
