@@ -127,7 +127,6 @@ export class TriangleFractalEngine {
   private backgroundRotation = 0;
   private pendingRotationDelta = 0;
   private timeSinceInteraction = 2.5;
-  private currentIdleBlend = 1;
   // 4 depth stages: [0]=foreground anchor, [1]=mid, [2]=deep, [3]=abyss
   private rotStageAngles = [0, 0, 0, 0];
   private rotStageVels = [0, 0, 0, 0];
@@ -145,8 +144,9 @@ export class TriangleFractalEngine {
   private pendingPanX = 0;
   private pendingPanY = 0;
 
-  // Per-level integer origins and deterministic caches
+  // Per-level integer origins, persistent parallax rotation angles, and deterministic caches
   private levelOrigins = new Map<number, LevelOrigin>();
+  private levelParallaxAngle = new Map<number, number>();
   private vertexCache = new Map<number, Map<number, CachedVertexOffset>>();
   private cellCache = new Map<number, Map<number, CachedCellData>>();
 
@@ -215,7 +215,6 @@ export class TriangleFractalEngine {
     this.backgroundRotation = 0;
     this.pendingRotationDelta = 0;
     this.timeSinceInteraction = 2.5;
-    this.currentIdleBlend = 1;
     this.rotStageAngles = [0, 0, 0, 0];
     this.rotStageVels = [0, 0, 0, 0];
     this.panParallaxX = 0;
@@ -228,6 +227,7 @@ export class TriangleFractalEngine {
     this.pendingPanX = 0;
     this.pendingPanY = 0;
     this.levelOrigins.clear();
+    this.levelParallaxAngle.clear();
     this.vertexCache.clear();
     this.cellCache.clear();
     this.physics.clear();
@@ -339,11 +339,7 @@ export class TriangleFractalEngine {
         (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
         (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
 
-    // Continuous depth-propagating phase wave makes the inter-layer time lag clearly visible even during calm drift
-    const idleDepthWave =
-      Math.sin(this.elapsedTime * 0.85 - relDepth * 0.92) * 0.046 * this.currentIdleBlend;
-
-    return interpAngle + relDepth * 0.115 + idleDepthWave;
+    return interpAngle + relDepth * 0.115;
   }
 
   /**
@@ -430,8 +426,10 @@ export class TriangleFractalEngine {
       cy +
       depthLever * (this.panParallaxY * 0.95 + this.viewTiltY * tiltSpan);
 
-    // Time-delayed, elastically rebounding layer rotation (continuous in relDepth -> zero jump!)
-    const angle = this.sampleDelayedRotation(relDepth);
+    // Elastic depth-lag rotation + persistent per-level steady clockwise parallax angle (strictly continuous across zoom wraps!)
+    const level = this.baseLevel + offset;
+    const parallaxAngle = this.reducedMotion ? 0 : (this.levelParallaxAngle.get(level) ?? 0);
+    const angle = this.sampleDelayedRotation(relDepth) + parallaxAngle;
 
     return {
       cellPx,
@@ -595,6 +593,9 @@ export class TriangleFractalEngine {
     }
     for (const lvl of this.levelOrigins.keys()) {
       if (lvl < minKeep || lvl > maxKeep) this.levelOrigins.delete(lvl);
+    }
+    for (const lvl of this.levelParallaxAngle.keys()) {
+      if (lvl < minKeep || lvl > maxKeep) this.levelParallaxAngle.delete(lvl);
     }
   }
 
@@ -833,7 +834,6 @@ export class TriangleFractalEngine {
 
     if (this.autopilot) {
       this.timeSinceInteraction = 0;
-      this.currentIdleBlend = 0;
       const zoomSpeed = this.reducedMotion ? 0.14 : 0.27;
       const wanderX =
         this.width * 0.5 +
@@ -850,18 +850,27 @@ export class TriangleFractalEngine {
       );
     } else if (!this.reducedMotion) {
       // Only active camera gestures (zoom, pan, manual rotation) pause idle rotation;
-      // hovering, touching, or tapping to distort triangles lets the clockwise rotation continue smoothly.
+      // hovering, touching, or tapping to distort triangles lets the steady clockwise rotation continue smoothly.
       this.timeSinceInteraction = Math.min(10, this.timeSinceInteraction + safeDt);
 
-      // Expressive breathing clockwise rotation so foreground visibly pulls ahead of deeper layers
+      // Strictly steady, meditative clockwise rotation: constant base spin + depth-graded extra speed
+      // so foreground planes glide smoothly ahead of deeper planes with zero start-stop pulsing.
       const idleBlend = smoothstep(0.45, 2.0, this.timeSinceInteraction);
-      this.currentIdleBlend = idleBlend;
       if (idleBlend > 0) {
-        const breath = 1 + Math.sin(this.elapsedTime * 0.85) * 0.56;
-        this.rotation += 0.048 * breath * idleBlend * safeDt;
+        this.rotation += 0.018 * idleBlend * safeDt;
+
+        for (let offset = -2; offset <= 4; offset++) {
+          const relDepth = offset - this.fracZoom;
+          const emergenceFade = 1 - smoothstep(1.35, 2.26, relDepth);
+          if (emergenceFade <= 0) continue;
+          const extraSpeed = 0.044 * Math.exp(-0.55 * (relDepth + 0.5)) * emergenceFade;
+          if (extraSpeed > 1e-5) {
+            const lvl = this.baseLevel + offset;
+            const prev = this.levelParallaxAngle.get(lvl) ?? 0;
+            this.levelParallaxAngle.set(lvl, prev + extraSpeed * idleBlend * safeDt);
+          }
+        }
       }
-    } else {
-      this.currentIdleBlend = 0;
     }
 
     // Calm counter-clockwise background texture rotation at half the foreground idle pace
