@@ -333,7 +333,7 @@ export class TriangulosSoundEngine {
    * Plays `ta-flash` when the user creates a fresh composition via the "Neu" button.
    */
   public playRemixFlash(): void {
-    if (!this.isAudibleNow() || !this.ctx || !this.chimeBus || !this.flashBuffer) {
+    if (!this.isAudibleNow() || !this.ctx || !this.masterGain || !this.flashBuffer) {
       return;
     }
 
@@ -343,10 +343,10 @@ export class TriangulosSoundEngine {
 
     const voiceGain = this.ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, now);
-    voiceGain.gain.linearRampToValueAtTime(0.72, now + 0.015);
+    voiceGain.gain.linearRampToValueAtTime(0.78, now + 0.015);
 
     src.connect(voiceGain);
-    voiceGain.connect(this.chimeBus);
+    voiceGain.connect(this.masterGain);
     this.activeChimeSources.add(src);
     src.onended = () => {
       this.activeChimeSources.delete(src);

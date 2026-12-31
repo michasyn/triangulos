@@ -2,6 +2,8 @@ import {
   Download,
   Eye,
   EyeOff,
+  Maximize2,
+  Minimize2,
   Minus,
   Pause,
   Play,
@@ -14,6 +16,7 @@ import {
 interface GalleryControlsProps {
   autopilot: boolean;
   soundEnabled: boolean;
+  isFullscreen: boolean;
   controlsVisible: boolean;
   showHint: boolean;
   isDarkBackground: boolean;
@@ -22,6 +25,7 @@ interface GalleryControlsProps {
   onZoomOut: () => void;
   onToggleAutopilot: () => void;
   onToggleSound: () => void;
+  onToggleFullscreen: () => void;
   onRemix: () => void;
   onSaveImage: () => void;
   onToggleControls: () => void;
@@ -30,6 +34,7 @@ interface GalleryControlsProps {
 export function GalleryControls({
   autopilot,
   soundEnabled,
+  isFullscreen,
   controlsVisible,
   showHint,
   isDarkBackground,
@@ -38,6 +43,7 @@ export function GalleryControls({
   onZoomOut,
   onToggleAutopilot,
   onToggleSound,
+  onToggleFullscreen,
   onRemix,
   onSaveImage,
   onToggleControls,
@@ -102,7 +108,7 @@ export function GalleryControls({
             : 'opacity-0 translate-y-4 pointer-events-none'
         }`}
       >
-        <div className="gallery-surface flex items-center gap-0.5 sm:gap-1 rounded-xl p-1 sm:p-1.5">
+        <div className="gallery-surface flex max-w-full items-center gap-0.5 sm:gap-1 overflow-x-auto rounded-xl p-1 sm:p-1.5">
           {/* Zoom Out */}
           <button
             type="button"
@@ -193,6 +199,26 @@ export function GalleryControls({
           </button>
 
           <div className="mx-0.5 h-5 w-px shrink-0 bg-white/15" aria-hidden="true" />
+
+          {/* Fullscreen Toggle */}
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            aria-pressed={isFullscreen}
+            aria-label={isFullscreen ? 'Vollbild beenden' : 'Vollbild aktivieren'}
+            title={isFullscreen ? 'Vollbild beenden (F)' : 'Vollbild (F)'}
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer ${
+              isFullscreen
+                ? 'bg-[#FBF9F5] text-[#181614] hover:bg-white'
+                : 'text-[#FBF9F5] hover:bg-white/[0.11] active:bg-white/[0.18]'
+            }`}
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-4 w-4" strokeWidth={2} />
+            ) : (
+              <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
+            )}
+          </button>
 
           {/* Hide Controls */}
           <button

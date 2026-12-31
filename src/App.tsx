@@ -14,13 +14,23 @@ export default function App() {
   const [autopilot, setAutopilot] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const soundEnabledRef = useRef(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showHint, setShowHint] = useState(true);
   const [isDarkBackground, setIsDarkBackground] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    const syncFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
     return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
       soundEngineRef.current?.dispose();
     };
   }, []);
@@ -102,6 +112,35 @@ export default function App() {
     setControlsVisible((prev) => !prev);
   }, []);
 
+  const handleToggleFullscreen = useCallback(async () => {
+    setShowHint(false);
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    try {
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } else if (root.requestFullscreen) {
+        await root.requestFullscreen();
+      } else if (root.webkitRequestFullscreen) {
+        await root.webkitRequestFullscreen();
+      } else {
+        showToast('Vollbild wird in diesem Browser nicht unterstützt');
+      }
+    } catch {
+      showToast('Vollbild in dieser Ansicht nicht verfügbar');
+    }
+  }, [showToast]);
+
   // Keyboard shortcuts for effortless gallery control
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -126,6 +165,9 @@ export default function App() {
       } else if (key === 'e' || key === 'arrowright') {
         e.preventDefault();
         handleRotateRight();
+      } else if (key === 'f') {
+        e.preventDefault();
+        void handleToggleFullscreen();
       } else if (key === 'm') {
         e.preventDefault();
         handleToggleSound();
@@ -147,6 +189,7 @@ export default function App() {
     };
   }, [
     handleToggleControls,
+    handleToggleFullscreen,
     handleToggleAutopilot,
     handleToggleSound,
     handleZoomIn,
@@ -169,6 +212,7 @@ export default function App() {
       <GalleryControls
         autopilot={autopilot}
         soundEnabled={soundEnabled}
+        isFullscreen={isFullscreen}
         controlsVisible={controlsVisible}
         showHint={showHint}
         isDarkBackground={isDarkBackground}
@@ -177,6 +221,7 @@ export default function App() {
         onZoomOut={handleZoomOut}
         onToggleAutopilot={handleToggleAutopilot}
         onToggleSound={handleToggleSound}
+        onToggleFullscreen={handleToggleFullscreen}
         onRemix={handleRemix}
         onSaveImage={handleSaveImage}
         onToggleControls={handleToggleControls}
