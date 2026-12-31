@@ -217,8 +217,6 @@ export default function App() {
         showHint={showHint}
         isDarkBackground={isDarkBackground}
         toastMessage={toastMessage}
-        onZoomIn={handleZoomIn}
-        onZoomOut={handleZoomOut}
         onToggleAutopilot={handleToggleAutopilot}
         onToggleSound={handleToggleSound}
         onToggleFullscreen={handleToggleFullscreen}

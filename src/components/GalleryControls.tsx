@@ -1,17 +1,42 @@
 import {
-  Download,
-  Eye,
-  EyeOff,
+  Camera,
   Maximize2,
   Minimize2,
-  Minus,
   Pause,
   Play,
-  Plus,
-  RefreshCw,
+  Settings,
   Volume2,
   VolumeX,
+  Wand2,
 } from 'lucide-react';
+
+function SettingsOffIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <mask id="triangulos-settings-off-mask">
+          <rect width="24" height="24" fill="white" />
+          <line x1="2" y1="2" x2="22" y2="22" stroke="black" strokeWidth={4.2} />
+        </mask>
+      </defs>
+      <g mask="url(#triangulos-settings-off-mask)">
+        <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
+        <circle cx="12" cy="12" r="3" />
+      </g>
+      <line x1="2" y1="2" x2="22" y2="22" />
+    </svg>
+  );
+}
 
 interface GalleryControlsProps {
   autopilot: boolean;
@@ -21,8 +46,6 @@ interface GalleryControlsProps {
   showHint: boolean;
   isDarkBackground: boolean;
   toastMessage: string | null;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
   onToggleAutopilot: () => void;
   onToggleSound: () => void;
   onToggleFullscreen: () => void;
@@ -39,8 +62,6 @@ export function GalleryControls({
   showHint,
   isDarkBackground,
   toastMessage,
-  onZoomIn,
-  onZoomOut,
   onToggleAutopilot,
   onToggleSound,
   onToggleFullscreen,
@@ -109,30 +130,6 @@ export function GalleryControls({
         }`}
       >
         <div className="gallery-surface flex max-w-full items-center gap-0.5 sm:gap-1 overflow-x-auto rounded-xl p-1 sm:p-1.5">
-          {/* Zoom Out */}
-          <button
-            type="button"
-            onClick={onZoomOut}
-            aria-label="Herauszoomen"
-            title="Herauszoomen (−)"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#FBF9F5] hover:bg-white/[0.11] active:bg-white/[0.18] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer"
-          >
-            <Minus className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-
-          {/* Zoom In */}
-          <button
-            type="button"
-            onClick={onZoomIn}
-            aria-label="Hineinzoomen"
-            title="Hineinzoomen (+)"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#FBF9F5] hover:bg-white/[0.11] active:bg-white/[0.18] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer"
-          >
-            <Plus className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-
-          <div className="mx-0.5 h-5 w-px shrink-0 bg-white/15" aria-hidden="true" />
-
           {/* Smooth Autopilot Zoom Toggle */}
           <button
             type="button"
@@ -182,7 +179,7 @@ export function GalleryControls({
             title="Neue Komposition (R)"
             className="flex h-10 w-10 sm:w-auto shrink-0 items-center justify-center gap-2 rounded-lg sm:px-3 text-xs font-medium text-[#FBF9F5] whitespace-nowrap hover:bg-white/[0.11] active:bg-white/[0.18] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer"
           >
-            <RefreshCw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            <Wand2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             <span className="hidden sm:inline">Neu</span>
           </button>
 
@@ -194,7 +191,7 @@ export function GalleryControls({
             title="Als PNG speichern (S)"
             className="flex h-10 w-10 sm:w-auto shrink-0 items-center justify-center gap-2 rounded-lg sm:px-3 text-xs font-medium text-[#FBF9F5] whitespace-nowrap hover:bg-white/[0.11] active:bg-white/[0.18] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            <Camera className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             <span className="hidden sm:inline">Speichern</span>
           </button>
 
@@ -220,7 +217,7 @@ export function GalleryControls({
             )}
           </button>
 
-          {/* Hide Controls */}
+          {/* Hide Controls (crossed-out gear while controls are visible) */}
           <button
             type="button"
             onClick={onToggleControls}
@@ -228,12 +225,12 @@ export function GalleryControls({
             title="Steuerung ausblenden (H)"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-white/70 hover:bg-white/[0.11] hover:text-[#FBF9F5] active:bg-white/[0.18] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#FBF9F5] transition-colors cursor-pointer"
           >
-            <EyeOff className="h-4 w-4" strokeWidth={1.75} />
+            <SettingsOffIcon className="h-4 w-4" />
           </button>
         </div>
       </nav>
 
-      {/* Discreet Restore Button when UI is hidden */}
+      {/* Discreet Restore Button when UI is hidden (normal gear) */}
       <button
         type="button"
         onClick={onToggleControls}
@@ -245,7 +242,7 @@ export function GalleryControls({
             : 'opacity-80 hover:opacity-100 scale-100 pointer-events-auto'
         }`}
       >
-        <Eye className="h-4 w-4" strokeWidth={1.75} />
+        <Settings className="h-4 w-4" strokeWidth={1.75} />
       </button>
     </>
   );

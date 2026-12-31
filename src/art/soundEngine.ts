@@ -496,10 +496,14 @@ export class TriangulosSoundEngine {
     g.setTargetAtTime(Math.max(0.0001, target), now, timeConstantSec);
   }
 
-  private async fetchAndDecode(url: string): Promise<AudioBuffer | null> {
+  private async fetchAndDecode(url: string, attempt = 0): Promise<AudioBuffer | null> {
     if (!this.ctx) return null;
     try {
       const res = await fetch(url);
+      if (res.status === 429 && attempt < 2) {
+        await new Promise((r) => window.setTimeout(r, 1200 * (attempt + 1)));
+        return this.fetchAndDecode(url, attempt + 1);
+      }
       if (!res.ok) return null;
       const arr = await res.arrayBuffer();
       if (!this.ctx) return null;
@@ -509,11 +513,31 @@ export class TriangulosSoundEngine {
     }
   }
 
+  private async runStaggeredQueue<T>(
+    items: T[],
+    worker: (item: T) => Promise<void>,
+    concurrency = 2,
+    spacingMs = 65
+  ): Promise<void> {
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (cursor < items.length) {
+        if (!this.ctx) return;
+        const idx = cursor++;
+        await worker(items[idx]);
+        if (spacingMs > 0 && cursor < items.length) {
+          await new Promise((r) => window.setTimeout(r, spacingMs));
+        }
+      }
+    });
+    await Promise.all(runners);
+  }
+
   private beginAssetLoad(): void {
     if (this.loadPromise || !this.ctx) return;
 
     this.loadPromise = (async () => {
-      // Priority 1: Decode background timepad & zoom bass immediately so loops start without delay
+      // Priority 1: Decode background timepad & zoom bass first (only 2 requests -> zero burst!)
       const [padBuf, bassBuf] = await Promise.all([
         this.catalog.timepadUrl
           ? this.fetchAndDecode(this.catalog.timepadUrl)
@@ -536,20 +560,39 @@ export class TriangulosSoundEngine {
         this.syncBassGate(true);
       }
 
-      // Priority 2: Decode chimes (ta01–ta16), pan ambience (ta-ambient-01..04), and remix flash
-      const [chimes, ambients, flashBuf] = await Promise.all([
-        Promise.all(this.catalog.chimeUrls.map((u) => this.fetchAndDecode(u))),
-        Promise.all(this.catalog.ambientUrls.map((u) => this.fetchAndDecode(u))),
-        this.catalog.flashUrl
-          ? this.fetchAndDecode(this.catalog.flashUrl)
-          : Promise.resolve(null),
-      ]);
+      // Priority 2: Gently stream remaining audio assets (max 2 concurrent) so preview rate limits
+      // are never tripped, making each chime/ambient usable as soon as it finishes decoding.
+      const tasks: Array<{ kind: 'flash' | 'ambient' | 'chime'; url: string }> = [];
+      if (this.catalog.flashUrl) {
+        tasks.push({ kind: 'flash', url: this.catalog.flashUrl });
+      }
+      // Interleave first ambient & first chimes early for instant interactivity
+      const maxLen = Math.max(this.catalog.ambientUrls.length, this.catalog.chimeUrls.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (i < this.catalog.chimeUrls.length) {
+          tasks.push({ kind: 'chime', url: this.catalog.chimeUrls[i] });
+        }
+        if (i < this.catalog.ambientUrls.length) {
+          tasks.push({ kind: 'ambient', url: this.catalog.ambientUrls[i] });
+        }
+      }
 
-      if (!this.ctx) return;
-
-      this.chimeBuffers = chimes.filter((b): b is AudioBuffer => b !== null);
-      this.ambientBuffers = ambients.filter((b): b is AudioBuffer => b !== null);
-      this.flashBuffer = flashBuf;
+      await this.runStaggeredQueue(
+        tasks,
+        async (task) => {
+          const buf = await this.fetchAndDecode(task.url);
+          if (!buf || !this.ctx) return;
+          if (task.kind === 'flash') {
+            this.flashBuffer = buf;
+          } else if (task.kind === 'ambient') {
+            this.ambientBuffers.push(buf);
+          } else {
+            this.chimeBuffers.push(buf);
+          }
+        },
+        2,
+        75
+      );
     })();
   }
 
