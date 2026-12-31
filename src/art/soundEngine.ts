@@ -1,15 +1,16 @@
 /**
  * Web Audio API soundscape engine for Triangulos.
  *
- * Four musical layers:
+ * Five musical layers:
  * 1. Background pad (`ta-timepad`): 42.0s overlapping loop where each voice rings out its
  *    full ~47s duration (5s reverb tail overlaps seamlessly with the next cycle).
- * 2. Panning bass (`ta-bass`): 42.0s overlapping loop phase-locked to the pad cycle,
- *    smoothly fading in while dragging/panning and softly fading out on release.
- * 3. Zoom & Autopilot ambience (`ta-ambient-01`–`04`): Polyphonic, softly overlapping
- *    atmospheric swells triggered on manual zoom and gently renewed during Autopilot.
+ * 2. Zoom bass (`ta-bass`): 42.0s overlapping loop phase-locked to the pad cycle, smoothly
+ *    fading in and out whenever manual zoom or Autopilot zoom starts/stops.
+ * 3. Panning ambience (`ta-ambient-01`–`04`): Polyphonic, softly overlapping atmospheric
+ *    swells triggered on drag/pan gestures.
  * 4. Triangle touch/tap notes (`ta01`–`ta16`): Polyphonic, stereo-panned chimes triggered
  *    immediately on tap/click and musically paced during pointer/finger movement.
+ * 5. Remix flash (`ta-flash`): Played when creating a new composition ("Neu" / R).
  */
 
 const AUDIO_MODULES = import.meta.glob('../audio/*.mp3', {
@@ -20,7 +21,6 @@ const AUDIO_MODULES = import.meta.glob('../audio/*.mp3', {
 const LOOP_INTERVAL_SEC = 42.0;
 const SCHEDULER_INTERVAL_MS = 450;
 const SCHEDULE_LOOKAHEAD_SEC = 2.0;
-const AUTOPILOT_AMBIENT_INTERVAL_MS = 22_000;
 
 const TIMEPAD_GAIN = 0.62;
 const BASS_ACTIVE_GAIN = 0.68;
@@ -116,17 +116,12 @@ export class TriangulosSoundEngine {
   private schedulerTimer: number | null = null;
   private suspendTimer: number | null = null;
 
-  // Panning bass gate state (ta-bass smoothly fades in while dragging, fades out on release)
-  private panBassHoldUntil = 0;
+  // Zoom bass gate state (ta-bass smoothly fades in/out on manual zoom & Autopilot)
+  private autopilotZoomActive = false;
+  private engineZoomActive = false;
+  private manualZoomHoldUntil = 0;
   private bassCurrentlyAudible = false;
   private bassReleaseTimer: number | null = null;
-
-  // Zoom & Autopilot ambient swells (ta-ambient-01..04)
-  private autopilotActive = false;
-  private autopilotAmbientTimer: number | null = null;
-  private lastAmbientIndex = -1;
-  private lastAmbientTriggerMs = 0;
-  private activeAmbientVoices: ActiveAmbientVoice[] = [];
 
   // Musical pacing for triangle chimes (ta01–ta16)
   private recentChimeIndices: number[] = [];
@@ -134,6 +129,13 @@ export class TriangulosSoundEngine {
   private lastTapChimeTimeMs = 0;
   private hoverDistAccum = 0;
   private activeChimeSources = new Set<AudioBufferSourceNode>();
+
+  // Polyphonic overlapping ambient swells on panning (ta-ambient-01..04)
+  private lastAmbientIndex = -1;
+  private lastAmbientTriggerMs = 0;
+  private panDistAccum = 0;
+  private panTriggeredInGesture = false;
+  private activeAmbientVoices: ActiveAmbientVoice[] = [];
 
   public isEnabled(): boolean {
     return this.enabled;
@@ -161,14 +163,11 @@ export class TriangulosSoundEngine {
         this.fadeMasterTo(0.92, 0.36);
         this.startScheduler();
         this.syncBassGate(true);
-        this.syncAutopilotAmbience(true);
       });
 
       this.beginAssetLoad();
     } else {
       this.stopScheduler();
-      this.stopAutopilotAmbientTimer();
-      this.stopPanBass();
       if (this.ctx && this.masterGain) {
         this.fadeMasterTo(0.0001, 0.14);
         this.suspendTimer = window.setTimeout(() => {
@@ -194,7 +193,6 @@ export class TriangulosSoundEngine {
 
     if (hidden) {
       this.stopScheduler();
-      this.stopAutopilotAmbientTimer();
       this.fadeMasterTo(0.0001, 0.1);
       this.suspendTimer = window.setTimeout(() => {
         this.suspendTimer = null;
@@ -208,53 +206,42 @@ export class TriangulosSoundEngine {
         this.fadeMasterTo(0.92, 0.3);
         this.startScheduler();
         this.syncBassGate(true);
-        this.syncAutopilotAmbience(false);
       });
     }
   }
 
   /**
-   * Sync Autopilot state: while Autopilot is active, softly trigger and periodically renew
-   * random ta-ambient-01..04 swells.
+   * Sync Autopilot zoom state — ta-bass softly fades in during Autopilot zoom as well.
    */
   public setAutopilotActive(active: boolean): void {
-    if (this.autopilotActive === active) return;
-    this.autopilotActive = active;
-    this.syncAutopilotAmbience(active);
+    if (this.autopilotZoomActive === active) return;
+    this.autopilotZoomActive = active;
+    this.syncBassGate(false);
   }
 
   /**
-   * Called on manual zoom actions (wheel, pinch, double-click, +/- buttons & keys).
-   * Triggers a random ta-ambient-01..04 swell with soft overlap pacing.
+   * Called from the render loop to keep ta-bass alive while queued zoom inertia is still gliding.
    */
-  public notifyManualZoom(): void {
-    if (!this.isAudibleNow() || this.ambientBuffers.length === 0) return;
-
-    const nowMs = performance.now();
-    // Prevent rapid wheel notches from firing multiple ambient clips at once
-    if (nowMs - this.lastAmbientTriggerMs >= 2200) {
-      this.lastAmbientTriggerMs = nowMs;
-      this.triggerAmbientVoice();
-    }
+  public setEngineZoomMoving(moving: boolean): void {
+    if (this.engineZoomActive === moving) return;
+    this.engineZoomActive = moving;
+    this.syncBassGate(false);
   }
 
   /**
-   * Called during deliberate panning/dragging (> tap threshold).
-   * Smoothly opens the 42s ta-bass loop while moving and holds briefly against finger hesitation.
+   * Called on discrete manual zoom actions (wheel, pinch, double-click, +/- buttons & keys).
    */
-  public notifyPanMove(stepDistPx: number): void {
-    if (stepDistPx <= 0) return;
-
-    const until = performance.now() + 260;
-    if (until > this.panBassHoldUntil) {
-      this.panBassHoldUntil = until;
+  public notifyManualZoom(holdMs = 460): void {
+    const until = performance.now() + holdMs;
+    if (until > this.manualZoomHoldUntil) {
+      this.manualZoomHoldUntil = until;
     }
     this.syncBassGate(false);
 
     if (this.bassReleaseTimer !== null) {
       window.clearTimeout(this.bassReleaseTimer);
     }
-    const waitMs = Math.max(40, this.panBassHoldUntil - performance.now() + 20);
+    const waitMs = Math.max(40, this.manualZoomHoldUntil - performance.now() + 20);
     this.bassReleaseTimer = window.setTimeout(() => {
       this.bassReleaseTimer = null;
       this.syncBassGate(false);
@@ -262,15 +249,40 @@ export class TriangulosSoundEngine {
   }
 
   /**
-   * Called when a drag/pan gesture ends (pointerup / pointercancel) so ta-bass fades out cleanly.
+   * Call when a drag/pan gesture starts or ends so each fresh pan can trigger cleanly.
    */
-  public stopPanBass(): void {
-    this.panBassHoldUntil = 0;
-    if (this.bassReleaseTimer !== null) {
-      window.clearTimeout(this.bassReleaseTimer);
-      this.bassReleaseTimer = null;
+  public resetPanGesture(): void {
+    this.panDistAccum = 0;
+    this.panTriggeredInGesture = false;
+  }
+
+  /**
+   * Called while dragging/panning the canvas.
+   * Triggers a random ta-ambient-01..04 once meaningful drag motion occurs,
+   * allowing multiple ambient swells to overlap softly across repeated pans.
+   */
+  public notifyPanMove(stepDistPx: number): void {
+    if (!this.isAudibleNow() || this.ambientBuffers.length === 0) return;
+    if (stepDistPx <= 0) return;
+
+    this.panDistAccum += stepDistPx;
+    const nowMs = performance.now();
+
+    if (!this.panTriggeredInGesture) {
+      if (this.panDistAccum >= 24 && nowMs - this.lastAmbientTriggerMs >= 1600) {
+        this.panTriggeredInGesture = true;
+        this.panDistAccum = 0;
+        this.lastAmbientTriggerMs = nowMs;
+        this.triggerAmbientVoice();
+      }
+    } else if (
+      this.panDistAccum >= 260 &&
+      nowMs - this.lastAmbientTriggerMs >= 4200
+    ) {
+      this.panDistAccum = 0;
+      this.lastAmbientTriggerMs = nowMs;
+      this.triggerAmbientVoice();
     }
-    this.syncBassGate(false);
   }
 
   /**
@@ -347,7 +359,6 @@ export class TriangulosSoundEngine {
   public dispose(): void {
     this.enabled = false;
     this.stopScheduler();
-    this.stopAutopilotAmbientTimer();
 
     if (this.suspendTimer !== null) {
       window.clearTimeout(this.suspendTimer);
@@ -404,7 +415,7 @@ export class TriangulosSoundEngine {
     this.chimeBuffers = [];
     this.loadPromise = null;
     this.loopAnchorTime = 0;
-    this.panBassHoldUntil = 0;
+    this.manualZoomHoldUntil = 0;
     this.bassCurrentlyAudible = false;
 
     if (this.ctx) {
@@ -438,7 +449,6 @@ export class TriangulosSoundEngine {
 
     const ctx = new AudioCtx();
 
-    // Gentle warm dynamics compressor protects against clipping when overlapping loops & swells peak
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.setValueAtTime(-10, ctx.currentTime);
     compressor.knee.setValueAtTime(18, ctx.currentTime);
@@ -503,7 +513,7 @@ export class TriangulosSoundEngine {
     if (this.loadPromise || !this.ctx) return;
 
     this.loadPromise = (async () => {
-      // Priority 1: Decode background timepad & pan bass immediately so 42s loops start without delay
+      // Priority 1: Decode background timepad & zoom bass immediately so loops start without delay
       const [padBuf, bassBuf] = await Promise.all([
         this.catalog.timepadUrl
           ? this.fetchAndDecode(this.catalog.timepadUrl)
@@ -526,7 +536,7 @@ export class TriangulosSoundEngine {
         this.syncBassGate(true);
       }
 
-      // Priority 2: Decode chimes (ta01–ta16), zoom ambience (ta-ambient-01..04), and remix flash in parallel
+      // Priority 2: Decode chimes (ta01–ta16), pan ambience (ta-ambient-01..04), and remix flash
       const [chimes, ambients, flashBuf] = await Promise.all([
         Promise.all(this.catalog.chimeUrls.map((u) => this.fetchAndDecode(u))),
         Promise.all(this.catalog.ambientUrls.map((u) => this.fetchAndDecode(u))),
@@ -540,12 +550,6 @@ export class TriangulosSoundEngine {
       this.chimeBuffers = chimes.filter((b): b is AudioBuffer => b !== null);
       this.ambientBuffers = ambients.filter((b): b is AudioBuffer => b !== null);
       this.flashBuffer = flashBuf;
-
-      // If Autopilot was already enabled while buffers finished loading, start its first ambient swell
-      if (this.autopilotActive && this.isAudibleNow() && this.activeAmbientVoices.length === 0) {
-        this.lastAmbientTriggerMs = performance.now();
-        this.triggerAmbientVoice();
-      }
     })();
   }
 
@@ -562,37 +566,6 @@ export class TriangulosSoundEngine {
       window.clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
-  }
-
-  private stopAutopilotAmbientTimer(): void {
-    if (this.autopilotAmbientTimer !== null) {
-      window.clearInterval(this.autopilotAmbientTimer);
-      this.autopilotAmbientTimer = null;
-    }
-  }
-
-  private syncAutopilotAmbience(triggerNow: boolean): void {
-    this.stopAutopilotAmbientTimer();
-
-    if (!this.autopilotActive || !this.enabled || this.pageHidden) {
-      return;
-    }
-
-    if (triggerNow && this.isAudibleNow() && this.ambientBuffers.length > 0) {
-      const nowMs = performance.now();
-      if (nowMs - this.lastAmbientTriggerMs >= 2000) {
-        this.lastAmbientTriggerMs = nowMs;
-        this.triggerAmbientVoice();
-      }
-    }
-
-    this.autopilotAmbientTimer = window.setInterval(() => {
-      if (!this.autopilotActive || !this.isAudibleNow() || this.ambientBuffers.length === 0) {
-        return;
-      }
-      this.lastAmbientTriggerMs = performance.now();
-      this.triggerAmbientVoice();
-    }, AUTOPILOT_AMBIENT_INTERVAL_MS);
   }
 
   /**
@@ -672,7 +645,10 @@ export class TriangulosSoundEngine {
   }
 
   private syncBassGate(forceApply: boolean): void {
-    const shouldPlayBass = performance.now() < this.panBassHoldUntil;
+    const shouldPlayBass =
+      this.autopilotZoomActive ||
+      this.engineZoomActive ||
+      performance.now() < this.manualZoomHoldUntil;
 
     if (!forceApply && shouldPlayBass === this.bassCurrentlyAudible) {
       return;
@@ -687,11 +663,11 @@ export class TriangulosSoundEngine {
     g.setValueAtTime(Math.max(0.0001, g.value), now);
 
     if (shouldPlayBass) {
-      // Smooth warm swell in while dragging (~0.65s perceived ramp)
-      g.setTargetAtTime(BASS_ACTIVE_GAIN, now, 0.22);
+      // Smooth warm swell in (~0.85s perceived ramp)
+      g.setTargetAtTime(BASS_ACTIVE_GAIN, now, 0.28);
     } else {
-      // Clean, silky fade-out right after releasing (~0.95s perceived tail)
-      g.setTargetAtTime(0.0001, now, 0.32);
+      // Gentle, natural fade-out when zoom stops (~1.5s perceived tail)
+      g.setTargetAtTime(0.0001, now, 0.48);
     }
   }
 
@@ -798,7 +774,7 @@ export class TriangulosSoundEngine {
 
     const voiceGain = this.ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, now);
-    voiceGain.gain.setTargetAtTime(targetGain, now, 0.24);
+    voiceGain.gain.setTargetAtTime(targetGain, now, 0.22);
 
     src.connect(voiceGain);
     voiceGain.connect(this.ambientBus);

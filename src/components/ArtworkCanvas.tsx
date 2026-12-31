@@ -57,7 +57,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (!canvas || !engine) return;
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(deltaLevels, rect.width * 0.5, rect.height * 0.5);
-        soundRef.current.notifyManualZoom();
+        soundRef.current.notifyManualZoom(520);
         wakeLoopRef.current?.();
       },
       rotateStep(deltaRadians: number) {
@@ -160,6 +160,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         pointerRef.current.vy *= 0.84;
 
         engine.update(dt, pointerRef.current);
+        soundRef.current.setEngineZoomMoving(engine.isActivelyZooming());
 
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -290,6 +291,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           lastMouseX = x;
           lastMouseY = y;
           dragMovedDist = 0;
+          soundRef.current.resetPanGesture();
 
           if (e.button === 2 || e.shiftKey) {
             isMouseRotating = true;
@@ -305,6 +307,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           dragStartX = x;
           dragStartY = y;
           dragMovedDist = 0;
+          soundRef.current.resetPanGesture();
 
           if (activePointers.size === 1) {
             updatePointerVelocity(x, y, true);
@@ -393,12 +396,12 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             if (lastPinchDist > 8 && dist > 8) {
               const zoomDelta = Math.log2(dist / lastPinchDist);
               engine.applyImmediateZoom(zoomDelta, midX, midY);
-              if (Math.abs(zoomDelta) > 0.0025) {
-                soundRef.current.notifyManualZoom();
+              if (Math.abs(zoomDelta) > 0.0018) {
+                soundRef.current.notifyManualZoom(360);
               }
               const panStep = Math.hypot(midX - lastPinchMidX, midY - lastPinchMidY);
               engine.panByPixels(midX - lastPinchMidX, midY - lastPinchMidY);
-              if (panStep > 1.2) {
+              if (panStep > 0.5) {
                 soundRef.current.notifyPanMove(panStep * 0.6);
               }
               if (hasPinchAngle && lastPinchDist > 14 && dist > 14) {
@@ -428,7 +431,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           }
           isMouseDragging = false;
           isMouseRotating = false;
-          soundRef.current.stopPanBass();
+          soundRef.current.resetPanGesture();
           wakeLoop();
         } else {
           const wasSingleTap = activePointers.size === 1 && dragMovedDist < 12;
@@ -442,7 +445,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             pointerRef.current.active = false;
             lastPinchDist = 0;
             hasPinchAngle = false;
-            soundRef.current.stopPanBass();
+            soundRef.current.resetPanGesture();
           } else if (activePointers.size === 1) {
             const remaining = Array.from(activePointers.values())[0];
             pointerRef.current.x = remaining.x;
@@ -472,7 +475,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         markInteracted();
         const rect = canvas.getBoundingClientRect();
         engine.queueZoom(0.82, e.clientX - rect.left, e.clientY - rect.top);
-        soundRef.current.notifyManualZoom();
+        soundRef.current.notifyManualZoom(640);
         wakeLoop();
       };
 
@@ -491,7 +494,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
 
         engine.queueZoom(zoomStep, x, y);
         if (Math.abs(zoomStep) > 0.001) {
-          soundRef.current.notifyManualZoom();
+          soundRef.current.notifyManualZoom(420);
         }
         wakeLoop();
       };
