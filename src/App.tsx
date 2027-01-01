@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AudioGuidePlayer,
+  type AudioGuideStatus,
+} from './art/audioGuidePlayer';
 import { TriangulosSoundEngine } from './art/soundEngine';
 import { ArtworkCanvas, ArtworkCanvasHandle } from './components/ArtworkCanvas';
 import { GalleryControls } from './components/GalleryControls';
+import {
+  TRANSLATIONS,
+  detectInitialLanguage,
+  persistLanguage,
+  type Language,
+} from './i18n';
 
 export default function App() {
   const canvasHandleRef = useRef<ArtworkCanvasHandle | null>(null);
@@ -11,14 +21,32 @@ export default function App() {
   }
   const toastTimerRef = useRef<number | null>(null);
 
+  const [language, setLanguage] = useState<Language>(() => detectInitialLanguage());
+  const languageRef = useRef<Language>(language);
+  languageRef.current = language;
+  const t = TRANSLATIONS[language];
+
   const [autopilot, setAutopilot] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const soundEnabledRef = useRef(false);
+  const [guideStatus, setGuideStatus] = useState<AudioGuideStatus>('idle');
+  const audioGuideRef = useRef<AudioGuidePlayer | null>(null);
+  if (!audioGuideRef.current) {
+    audioGuideRef.current = new AudioGuidePlayer((nextStatus) => {
+      setGuideStatus(nextStatus);
+    });
+  }
+
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showHint, setShowHint] = useState(true);
   const [isDarkBackground, setIsDarkBackground] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.title = TRANSLATIONS[language].pageTitle;
+  }, [language]);
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -32,6 +60,7 @@ export default function App() {
       document.removeEventListener('fullscreenchange', syncFullscreen);
       document.removeEventListener('webkitfullscreenchange', syncFullscreen);
       soundEngineRef.current?.dispose();
+      audioGuideRef.current?.dispose();
     };
   }, []);
 
@@ -43,11 +72,19 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
       toastTimerRef.current = null;
-    }, 2400);
+    }, 2600);
   }, []);
 
   const handleFirstInteraction = useCallback(() => {
     setShowHint(false);
+  }, []);
+
+  const handleSelectLanguage = useCallback((nextLanguage: Language) => {
+    if (nextLanguage === languageRef.current) return;
+    languageRef.current = nextLanguage;
+    setLanguage(nextLanguage);
+    persistLanguage(nextLanguage);
+    audioGuideRef.current?.reset();
   }, []);
 
   const handleZoomIn = useCallback(() => {
@@ -79,16 +116,33 @@ export default function App() {
     setSoundEnabled(next);
   }, []);
 
+  const handleToggleGuide = useCallback(() => {
+    setShowHint(false);
+    const activeLang = languageRef.current;
+    const player = audioGuideRef.current;
+    if (!player) return;
+
+    void player.toggle(activeLang).then((result) => {
+      const currentTexts = TRANSLATIONS[languageRef.current];
+      if (result === 'unavailable') {
+        showToast(currentTexts.guideComingSoon);
+      } else if (result === 'error') {
+        showToast(currentTexts.guideLoadError);
+      }
+    });
+  }, [showToast]);
+
   const handleRemix = useCallback(() => {
     canvasHandleRef.current?.remix();
     soundEngineRef.current?.playRemixFlash();
-    showToast('Neue Komposition erstellt');
+    showToast(TRANSLATIONS[languageRef.current].toastRemix);
   }, [showToast]);
 
   const handleSaveImage = useCallback(() => {
+    const currentTexts = TRANSLATIONS[languageRef.current];
     const dataUrl = canvasHandleRef.current?.captureSnapshot();
     if (!dataUrl) {
-      showToast('Bild konnte nicht gespeichert werden');
+      showToast(currentTexts.toastSaveError);
       return;
     }
 
@@ -100,12 +154,12 @@ export default function App() {
 
     const link = document.createElement('a');
     link.href = dataUrl;
-    link.download = `triangulos-ausschnitt-${stamp}.png`;
+    link.download = `${currentTexts.saveFilenamePrefix}-${stamp}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
 
-    showToast('Ausschnitt als PNG gespeichert');
+    showToast(currentTexts.toastSaveSuccess);
   }, [showToast]);
 
   const handleToggleControls = useCallback(() => {
@@ -114,6 +168,7 @@ export default function App() {
 
   const handleToggleFullscreen = useCallback(async () => {
     setShowHint(false);
+    const currentTexts = TRANSLATIONS[languageRef.current];
     const doc = document as Document & {
       webkitFullscreenElement?: Element | null;
       webkitExitFullscreen?: () => Promise<void> | void;
@@ -134,10 +189,10 @@ export default function App() {
       } else if (root.webkitRequestFullscreen) {
         await root.webkitRequestFullscreen();
       } else {
-        showToast('Vollbild wird in diesem Browser nicht unterstützt');
+        showToast(currentTexts.toastFullscreenUnsupported);
       }
     } catch {
-      showToast('Vollbild in dieser Ansicht nicht verfügbar');
+      showToast(currentTexts.toastFullscreenUnavailable);
     }
   }, [showToast]);
 
@@ -171,6 +226,9 @@ export default function App() {
       } else if (key === 'm') {
         e.preventDefault();
         handleToggleSound();
+      } else if (key === 'g') {
+        e.preventDefault();
+        handleToggleGuide();
       } else if (key === 'r') {
         e.preventDefault();
         handleRemix();
@@ -192,6 +250,7 @@ export default function App() {
     handleToggleFullscreen,
     handleToggleAutopilot,
     handleToggleSound,
+    handleToggleGuide,
     handleZoomIn,
     handleZoomOut,
     handleRotateLeft,
@@ -210,15 +269,20 @@ export default function App() {
         onDarkBackgroundChange={setIsDarkBackground}
       />
       <GalleryControls
+        language={language}
+        t={t}
         autopilot={autopilot}
         soundEnabled={soundEnabled}
+        guideStatus={guideStatus}
         isFullscreen={isFullscreen}
         controlsVisible={controlsVisible}
         showHint={showHint}
         isDarkBackground={isDarkBackground}
         toastMessage={toastMessage}
+        onSelectLanguage={handleSelectLanguage}
         onToggleAutopilot={handleToggleAutopilot}
         onToggleSound={handleToggleSound}
+        onToggleGuide={handleToggleGuide}
         onToggleFullscreen={handleToggleFullscreen}
         onRemix={handleRemix}
         onSaveImage={handleSaveImage}

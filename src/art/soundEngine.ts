@@ -23,9 +23,29 @@ const LOOP_INTERVAL_SEC = 42.0;
 const SCHEDULER_INTERVAL_MS = 450;
 const SCHEDULE_LOOKAHEAD_SEC = 2.0;
 
-const TIMEPAD_GAIN = 0.62;
-const BASS_ACTIVE_GAIN = 0.68;
+/**
+ * Centralized volume multipliers per sound group (1.0 = 100%, 0.7 = 70%).
+ * Edit these values anytime to rebalance the mix without changing engine logic.
+ */
+export const SOUND_VOLUME_CONFIG = {
+  /** Background pad (`ta-timepad`): 70% */
+  timepad: 0.7,
+  /** Zoom bass (`ta-bass`): 70% */
+  bass: 0.7,
+  /** Panning ambience (`ta-ambient-01`–`ta-ambient-04`): 70% */
+  ambient: 0.7,
+  /** Triangle chimes (`ta01`–`ta16`): 100% */
+  chimes: 1.0,
+  /** Remix flash (`ta-flash`): 100% */
+  flash: 1.0,
+} as const;
+
+const TIMEPAD_GAIN = 0.62 * SOUND_VOLUME_CONFIG.timepad;
+const BASS_ACTIVE_GAIN = 0.68 * SOUND_VOLUME_CONFIG.bass;
+const AMBIENT_BUS_GAIN = 0.88 * SOUND_VOLUME_CONFIG.ambient;
 const AMBIENT_VOICE_GAIN = 0.44;
+const CHIME_BUS_GAIN = 0.86 * SOUND_VOLUME_CONFIG.chimes;
+const FLASH_GAIN = 0.78 * SOUND_VOLUME_CONFIG.flash;
 const MAX_AMBIENT_VOICES = 4;
 const MAX_CHIME_VOICES = 14;
 
@@ -344,7 +364,7 @@ export class TriangulosSoundEngine {
 
     const voiceGain = this.ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, now);
-    voiceGain.gain.linearRampToValueAtTime(0.78, now + 0.015);
+    voiceGain.gain.linearRampToValueAtTime(FLASH_GAIN, now + 0.015);
 
     src.connect(voiceGain);
     voiceGain.connect(this.masterGain);
@@ -467,10 +487,10 @@ export class TriangulosSoundEngine {
     bassGateGain.gain.setValueAtTime(0.0001, ctx.currentTime);
 
     const ambientBus = ctx.createGain();
-    ambientBus.gain.setValueAtTime(0.88, ctx.currentTime);
+    ambientBus.gain.setValueAtTime(AMBIENT_BUS_GAIN, ctx.currentTime);
 
     const chimeBus = ctx.createGain();
-    chimeBus.gain.setValueAtTime(0.86, ctx.currentTime);
+    chimeBus.gain.setValueAtTime(CHIME_BUS_GAIN, ctx.currentTime);
 
     timepadBus.connect(masterGain);
     bassGateGain.connect(masterGain);
