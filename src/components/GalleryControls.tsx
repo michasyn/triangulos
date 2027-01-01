@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AudioLines,
   Camera,
   Check,
   Globe,
@@ -7,7 +8,6 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
-  Music,
   Pause,
   Play,
   Settings,
@@ -48,7 +48,7 @@ function SettingsOffIcon({ className }: { className?: string }) {
   );
 }
 
-function MusicOffIcon({ className }: { className?: string }) {
+function AudioLinesOffIcon({ className }: { className?: string }) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -62,15 +62,18 @@ function MusicOffIcon({ className }: { className?: string }) {
       className={className}
     >
       <defs>
-        <mask id="triangulos-music-off-mask">
+        <mask id="triangulos-audiolines-off-mask">
           <rect width="24" height="24" fill="white" />
           <line x1="2" y1="2" x2="22" y2="22" stroke="black" strokeWidth={4.2} />
         </mask>
       </defs>
-      <g mask="url(#triangulos-music-off-mask)">
-        <path d="M9 18V5l12-2v13" />
-        <circle cx="6" cy="18" r="3" />
-        <circle cx="18" cy="16" r="3" />
+      <g mask="url(#triangulos-audiolines-off-mask)">
+        <path d="M2 10v3" />
+        <path d="M6 6v11" />
+        <path d="M10 3v18" />
+        <path d="M14 8v7" />
+        <path d="M18 5v13" />
+        <path d="M22 10v3" />
       </g>
       <line x1="2" y1="2" x2="22" y2="22" />
     </svg>
@@ -311,7 +314,7 @@ export function GalleryControls({
               <span>{t.autopilot}</span>
             </button>
 
-            {/* Sound ("Klang") Toggle with Music Note Icon */}
+            {/* Sound ("Klang") Toggle with Soundwave Icon */}
             <button
               type="button"
               onClick={onToggleSound}
@@ -325,9 +328,9 @@ export function GalleryControls({
               }`}
             >
               {soundEnabled ? (
-                <Music className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                <AudioLines className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
               ) : (
-                <MusicOffIcon className="h-3.5 w-3.5 shrink-0" />
+                <AudioLinesOffIcon className="h-3.5 w-3.5 shrink-0" />
               )}
               <span className="hidden sm:inline">{t.sound}</span>
             </button>
