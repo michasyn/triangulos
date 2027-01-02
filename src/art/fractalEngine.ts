@@ -1441,14 +1441,14 @@ export class TriangleFractalEngine {
         this.projectGlowingTriangle(light);
         if (light.age >= light.duration || (!light.visible && light.age > 0.65)) {
           this.activeLight = null;
-          this.nextLightCooldown = 10 + Math.random() * 8;
+          this.nextLightCooldown = 5 + Math.random() * 15;
         }
       } else {
         light.burstAge += dt;
         this.projectGlowingTriangle(light);
         if (light.burstAge >= light.burstDuration) {
           this.activeLight = null;
-          this.nextLightCooldown = 10 + Math.random() * 8;
+          this.nextLightCooldown = 5 + Math.random() * 15;
         }
       }
       return;
@@ -1458,7 +1458,7 @@ export class TriangleFractalEngine {
     if (this.nextLightCooldown <= 0) {
       const spawned = this.spawnGlowingTriangle();
       if (!spawned) {
-        this.nextLightCooldown = 1.2;
+        this.nextLightCooldown = 1.0;
       }
     }
   }
@@ -1583,74 +1583,125 @@ export class TriangleFractalEngine {
   }
 
   private spawnGlowingTriangle(): boolean {
-    // Select the visually clearest active midground stratum (comfortable size & strong opacity)
-    const preferredOffset = this.fracZoom > 0.52 ? 1 : 0;
-    const relDepth = preferredOffset - this.fracZoom;
-    const level = this.baseLevel + preferredOffset;
-    const factor = Math.pow(SCALE_STEP, preferredOffset);
-    const proj = this.getStratumProjection(preferredOffset, relDepth);
-    const { cellPx, cosA, sinA, originX, originY } = proj;
-    if (cellPx < 48) return false;
+    // Collect visible strata spanning smaller (deep) to larger (foreground) triangles
+    const availableOffsets: Array<{ offset: number; cellPx: number }> = [];
+    for (let offset = -1; offset <= 2; offset++) {
+      const relDepth = offset - this.fracZoom;
+      if (this.getStratumAlpha(relDepth) < 0.36) continue;
+      const { cellPx } = this.getStratumProjection(offset, relDepth);
+      if (cellPx >= 30 && cellPx <= 460) {
+        availableOffsets.push({ offset, cellPx });
+      }
+    }
+    if (availableOffsets.length === 0) return false;
 
-    const camLX = this.camX * factor;
-    const camLY = this.camY * factor;
-    const origin = this.getOrigin(level);
-    const skew = (level & 1) === 0 ? 0.5 : -0.5;
-    const invCell = 1 / cellPx;
+    // Sort smallest -> largest so we can pick organically across small, medium, and large triangles
+    availableOffsets.sort((a, b) => a.cellPx - b.cellPx);
+    const tierRoll = Math.random();
+    let pickIdx: number;
+    let targetRadius: number;
+    if (tierRoll < 0.35) {
+      // Smaller jewel-like triangles
+      pickIdx = 0;
+      targetRadius = 28;
+    } else if (tierRoll < 0.7) {
+      // Medium triangles
+      pickIdx = Math.floor(availableOffsets.length * 0.5);
+      targetRadius = 78;
+    } else {
+      // Larger sunlit triangles
+      pickIdx = availableOffsets.length - 1;
+      targetRadius = 155;
+    }
 
-    const minX = this.width * 0.16;
-    const maxX = this.width * 0.84;
-    const minY = this.height * 0.15;
+    // Try chosen stratum first, then fall back to remaining strata if needed
+    const tryOrder = [
+      availableOffsets[pickIdx],
+      ...availableOffsets.filter((_, idx) => idx !== pickIdx),
+    ];
+
+    const minX = this.width * 0.14;
+    const maxX = this.width * 0.86;
+    const minY = this.height * 0.14;
     const maxY = this.height * 0.74; // Keep clear of bottom gallery controls
 
-    let best: {
+    type LightCandidate = {
+      level: number;
       hx: number;
       hy: number;
       halfIdx: 0 | 1;
       score: number;
       proj: NonNullable<ReturnType<TriangleFractalEngine['projectCellTriangle']>>;
-    } | null = null;
+    };
 
-    for (let attempt = 0; attempt < 16; attempt++) {
-      const targetSx = minX + Math.random() * (maxX - minX);
-      const targetSy = minY + Math.random() * (maxY - minY);
-      const relX = targetSx - originX;
-      const relY = targetSy - originY;
-      const wx = camLX + (relX * cosA + relY * sinA) * invCell;
-      const wy = camLY + (-relX * sinA + relY * cosA) * invCell;
+    const pickFromStratum = (offset: number): LightCandidate | null => {
+      const relDepth = offset - this.fracZoom;
+      const level = this.baseLevel + offset;
+      const factor = Math.pow(SCALE_STEP, offset);
+      const proj = this.getStratumProjection(offset, relDepth);
+      const { cellPx, cosA, sinA, originX, originY } = proj;
 
-      const gy = Math.floor(wy / ROW_SCALE);
-      const gx = Math.floor(wx - gy * skew);
-      const hx = gx + origin.ox;
-      const hy = gy + origin.oy;
+      const camLX = this.camX * factor;
+      const camLY = this.camY * factor;
+      const origin = this.getOrigin(level);
+      const skew = (level & 1) === 0 ? 0.5 : -0.5;
+      const invCell = 1 / cellPx;
 
-      for (const halfIdx of [0, 1] as const) {
-        const candidate = this.projectCellTriangle(level, hx, hy, halfIdx);
-        if (!candidate || !candidate.visible) continue;
-        if (
-          candidate.cx < minX ||
-          candidate.cx > maxX ||
-          candidate.cy < minY ||
-          candidate.cy > maxY
-        ) {
-          continue;
+      let stratumBest: LightCandidate | null = null;
+
+      for (let attempt = 0; attempt < 18; attempt++) {
+        const targetSx = minX + Math.random() * (maxX - minX);
+        const targetSy = minY + Math.random() * (maxY - minY);
+        const relX = targetSx - originX;
+        const relY = targetSy - originY;
+        const wx = camLX + (relX * cosA + relY * sinA) * invCell;
+        const wy = camLY + (-relX * sinA + relY * cosA) * invCell;
+
+        const gy = Math.floor(wy / ROW_SCALE);
+        const gx = Math.floor(wx - gy * skew);
+        const hx = gx + origin.ox;
+        const hy = gy + origin.oy;
+
+        for (const halfIdx of [0, 1] as const) {
+          const candidate = this.projectCellTriangle(level, hx, hy, halfIdx);
+          if (!candidate || !candidate.visible) continue;
+          if (
+            candidate.cx < minX ||
+            candidate.cx > maxX ||
+            candidate.cy < minY ||
+            candidate.cy > maxY
+          ) {
+            continue;
+          }
+          if (candidate.radiusPx < 15 || candidate.radiusPx > 270) continue;
+
+          // Quality score prefers well-proportioned triangles matching the rolled size class
+          const equilateralArea = 1.299 * candidate.radiusPx * candidate.radiusPx;
+          const proportion = Math.min(1, candidate.areaPx / Math.max(1, equilateralArea));
+          if (proportion < 0.34) continue;
+
+          const sizeScore = 1 - Math.min(1, Math.abs(candidate.radiusPx - targetRadius) / 140);
+          const score = proportion * 0.5 + sizeScore * 0.35 + Math.random() * 0.35;
+          if (!stratumBest || score > stratumBest.score) {
+            stratumBest = { level, hx, hy, halfIdx, score, proj: candidate };
+          }
         }
-        if (candidate.radiusPx < 28 || candidate.radiusPx > 185) continue;
+      }
 
-        // Quality score prefers well-proportioned, clearly tappable triangles
-        const equilateralArea = 1.299 * candidate.radiusPx * candidate.radiusPx;
-        const proportion = Math.min(1, candidate.areaPx / Math.max(1, equilateralArea));
-        if (proportion < 0.36) continue;
+      return stratumBest;
+    };
 
-        const sizeScore = 1 - Math.min(1, Math.abs(candidate.radiusPx - 78) / 110);
-        const score = proportion * 0.55 + sizeScore * 0.35 + Math.random() * 0.35;
-        if (!best || score > best.score) {
-          best = { hx, hy, halfIdx, score, proj: candidate };
-        }
+    let best: LightCandidate | null = null;
+    for (const candidateStratum of tryOrder) {
+      const found = pickFromStratum(candidateStratum.offset);
+      if (found) {
+        best = found;
+        break;
       }
     }
 
     if (!best) return false;
+    const chosenLevel = best.level;
 
     const rayCount = 9;
     const baseAngle = Math.random() * Math.PI * 2;
@@ -1668,14 +1719,14 @@ export class TriangleFractalEngine {
 
     this.activeLight = {
       id: this.lightIdCounter++,
-      level,
+      level: chosenLevel,
       hx: best.hx,
       hy: best.hy,
       halfIdx: best.halfIdx,
       biomeId: best.proj.biomeId,
       state: 'active',
       age: 0,
-      duration: 7.4 + Math.random() * 1.6, // ~7.4–9.0s (~8s poetic window)
+      duration: 3 + Math.random() * 5, // Varies organically between 3 and 8 seconds
       burstAge: 0,
       burstDuration: 1.05,
       rays,
@@ -1949,8 +2000,10 @@ export class TriangleFractalEngine {
           : (1 - smoothstep(0.14, 1.0, burstT)) * 1.85;
       intensity = Math.max(0, flashCurve * light.stratumAlpha);
     } else {
-      const fadeIn = smoothstep(0, 1.45, light.age);
-      const fadeOut = 1 - smoothstep(light.duration - 1.75, light.duration, light.age);
+      const fadeInSpan = Math.min(1.25, light.duration * 0.24);
+      const fadeOutSpan = Math.min(1.5, light.duration * 0.28);
+      const fadeIn = smoothstep(0, fadeInSpan, light.age);
+      const fadeOut = 1 - smoothstep(light.duration - fadeOutSpan, light.duration, light.age);
       const breath = this.reducedMotion ? 1 : 0.9 + 0.1 * Math.sin(light.age * 2.5);
       intensity = fadeIn * fadeOut * breath * light.stratumAlpha;
     }
@@ -1958,7 +2011,7 @@ export class TriangleFractalEngine {
     if (intensity < 0.01) return;
 
     const { x0, y0, x1, y1, x2, y2, cx, cy, radiusPx } = light;
-    const r = Math.max(24, radiusPx);
+    const r = Math.max(15, radiusPx);
     const clampedInt = Math.min(1, intensity);
     const lightGroundWeight = 1 - smoothstep(0.2, 0.56, atmosphere.darkness);
 
@@ -1993,7 +2046,7 @@ export class TriangleFractalEngine {
         ? 1
         : 0.88 + 0.12 * Math.sin(animTime * (1.7 + ray.speed * 3.1) + ray.phase);
       const ang = ray.angle + sway;
-      const len = Math.max(76, r * ray.lengthMul * shimmer * burstReach);
+      const len = Math.max(48, r * ray.lengthMul * shimmer * burstReach);
       const endX = cx + Math.cos(ang) * len;
       const endY = cy + Math.sin(ang) * len;
 
