@@ -293,11 +293,11 @@ export class TriangleFractalEngine {
   public isPassiveIdleDrift(pointer: PointerInput): boolean {
     if (this.autopilot) return false;
     if (this.fadeInProgress < 1) return false;
-    if (Math.abs(this.pendingZoomDelta) > 5e-4) return false;
-    if (Math.abs(this.zoomVelocity) > 0.004) return false;
+    if (Math.abs(this.pendingZoomDelta) > 2.5e-4) return false;
+    if (Math.abs(this.zoomVelocity) > 0.002) return false;
     if (Math.abs(this.pendingRotationDelta) > 1e-4) return false;
     if (Math.abs(this.pendingPanX) > 0.08 || Math.abs(this.pendingPanY) > 0.08) return false;
-    if (Math.abs(this.panVelX) > 1.5 || Math.abs(this.panVelY) > 1.5) return false;
+    if (Math.abs(this.panVelX) > 0.8 || Math.abs(this.panVelY) > 0.8) return false;
     if (Math.abs(this.panParallaxX) > 0.3 || Math.abs(this.panParallaxY) > 0.3) return false;
     if (
       Math.abs(this.viewTiltX - this.targetTiltX) > 0.006 ||
@@ -328,7 +328,7 @@ export class TriangleFractalEngine {
   }
 
   public isActivelyZooming(): boolean {
-    return Math.abs(this.pendingZoomDelta) > 0.008 || Math.abs(this.zoomVelocity) > 0.035;
+    return Math.abs(this.pendingZoomDelta) > 0.008 || Math.abs(this.zoomVelocity) > 0.025;
   }
 
   private ensureVertBuffers(count: number, rows: number): void {
@@ -1200,8 +1200,8 @@ export class TriangleFractalEngine {
     if (Math.abs(this.panParallaxY) < 0.25) this.panParallaxY = 0;
 
     // Smooth exponential glide-out for wheel, double-click, and keyboard zoom
-    if (Math.abs(this.pendingZoomDelta) > 5e-4) {
-      const zoomEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 9.5 : 3.9));
+    if (Math.abs(this.pendingZoomDelta) > 2.5e-4) {
+      const zoomEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 9.5 : 1.95));
       const step = this.pendingZoomDelta * zoomEase;
       this.pendingZoomDelta -= step;
       this.performZoom(step, this.zoomFocusX, this.zoomFocusY);
@@ -1210,15 +1210,15 @@ export class TriangleFractalEngine {
     }
 
     // Smooth kinetic coasting after pinch-zoom gestures
-    if (Math.abs(this.zoomVelocity) > 0.004) {
+    if (Math.abs(this.zoomVelocity) > 0.002) {
       this.performZoom(this.zoomVelocity * safeDt, this.zoomFocusX, this.zoomFocusY);
-      this.zoomVelocity *= Math.exp(-safeDt * (this.reducedMotion ? 10 : 3.2));
+      this.zoomVelocity *= Math.exp(-safeDt * (this.reducedMotion ? 10 : 1.6));
     } else {
       this.zoomVelocity = 0;
     }
 
     if (Math.abs(this.pendingRotationDelta) > 1e-4) {
-      const rotEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 10 : 4.8));
+      const rotEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 10 : 2.4));
       const rotStep = this.pendingRotationDelta * rotEase;
       this.pendingRotationDelta -= rotStep;
       this.rotation += rotStep;
@@ -1227,7 +1227,7 @@ export class TriangleFractalEngine {
     }
 
     if (Math.abs(this.pendingPanX) > 0.08 || Math.abs(this.pendingPanY) > 0.08) {
-      const panEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 10 : 4.6));
+      const panEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 10 : 2.3));
       this.panByPixels(this.pendingPanX * panEase, this.pendingPanY * panEase);
       this.pendingPanX *= 1 - panEase;
       this.pendingPanY *= 1 - panEase;
@@ -1237,9 +1237,9 @@ export class TriangleFractalEngine {
     }
 
     // Smooth kinetic glide-out after mouse drag, touch pan, or pinch-pan
-    if (Math.abs(this.panVelX) > 1.5 || Math.abs(this.panVelY) > 1.5) {
+    if (Math.abs(this.panVelX) > 0.8 || Math.abs(this.panVelY) > 0.8) {
       this.panByPixels(this.panVelX * safeDt, this.panVelY * safeDt);
-      const panDecay = Math.exp(-safeDt * (this.reducedMotion ? 10 : 3.1));
+      const panDecay = Math.exp(-safeDt * (this.reducedMotion ? 10 : 1.55));
       this.panVelX *= panDecay;
       this.panVelY *= panDecay;
     } else {
