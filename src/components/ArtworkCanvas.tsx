@@ -103,7 +103,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           const exportCtx = exportCanvas.getContext('2d', { alpha: false });
           if (exportCtx) {
             exportCtx.setTransform(exportDpr, 0, 0, exportDpr, 0, 0);
-            engine.render(exportCtx);
+            engine.render(exportCtx, false);
             return exportCanvas.toDataURL('image/png');
           }
           return canvas.toDataURL('image/png');
@@ -220,7 +220,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         canvas.height = Math.round(h * dpr);
         canvas.style.width = `${w}px`;
         canvas.style.height = `${h}px`;
-        engine.resize(w, h);
+        engine.resize(w, h, dpr);
         wakeLoop();
       };
       syncSize();

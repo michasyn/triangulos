@@ -42,6 +42,16 @@ export class MeshPhysics {
     }
   }
 
+  public hasLevel(level: number): boolean {
+    const levelMap = this.levels.get(level);
+    return levelMap !== undefined && levelMap.size > 0;
+  }
+
+  public getLevelMap(level: number): Map<number, SpringNode> | undefined {
+    const levelMap = this.levels.get(level);
+    return levelMap && levelMap.size > 0 ? levelMap : undefined;
+  }
+
   public getDisplacement(level: number, hx: number, hy: number): SpringNode | undefined {
     const levelMap = this.levels.get(level);
     if (!levelMap) return undefined;
