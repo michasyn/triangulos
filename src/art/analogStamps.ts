@@ -9,22 +9,36 @@ interface WashSpec {
   coreRgb: [number, number, number];
   edgeRgb: [number, number, number];
   hasDendrites: boolean;
+  dendriteStrength?: number;
+  coreAlpha?: number;
   salt: number;
 }
 
+/**
+ * 10 organic hand-painted watercolor, capillary ink-bloom, & dry-brush wash stamps
+ * distilled from the full Triangulos reference series.
+ */
 const WASH_SPECS: WashSpec[] = [
-  // 0: Wet-on-wet Crimson Ink Bloom with capillary bleeding edge (Video 2:07-2:15 signature)
-  { coreRgb: [204, 34, 52], edgeRgb: [228, 92, 108], hasDendrites: true, salt: 11 },
-  // 1: Warm Antique Ochre & Burnt Umber Watercolor Cloud
-  { coreRgb: [198, 138, 44], edgeRgb: [152, 96, 38], hasDendrites: false, salt: 23 },
-  // 2: Smoky Prussian Blue & Indigo Wet Stain
-  { coreRgb: [46, 86, 138], edgeRgb: [78, 128, 168], hasDendrites: true, salt: 37 },
-  // 3: Soft Dusty Rose & Lavender Wash
-  { coreRgb: [196, 122, 152], edgeRgb: [164, 132, 178], hasDendrites: false, salt: 53 },
+  // 0: Wet-on-wet Crimson Ink Bloom with capillary bleeding edge
+  { coreRgb: [204, 34, 52], edgeRgb: [228, 92, 108], hasDendrites: true, dendriteStrength: 1.0, salt: 11 },
+  // 1: Warm Antique Ochre & Sienna Tissue Cloud
+  { coreRgb: [198, 142, 48], edgeRgb: [162, 106, 44], hasDendrites: false, salt: 23 },
+  // 2: Smoky Prussian Blue & Powder-Blue Mist Stain
+  { coreRgb: [62, 106, 158], edgeRgb: [108, 152, 192], hasDendrites: true, dendriteStrength: 0.8, salt: 37 },
+  // 3: Soft Dusty Rose & Translucent Lavender Wash
+  { coreRgb: [198, 122, 156], edgeRgb: [168, 134, 184], hasDendrites: false, salt: 53 },
   // 4: Raw Sepia & Graphite Ink Wash
-  { coreRgb: [92, 74, 62], edgeRgb: [128, 114, 102], hasDendrites: false, salt: 71 },
+  { coreRgb: [96, 82, 74], edgeRgb: [134, 124, 116], hasDendrites: false, salt: 71 },
   // 5: Pale Turquoise & Celadon Watercolor Mist
-  { coreRgb: [64, 172, 176], edgeRgb: [94, 186, 156], hasDendrites: false, salt: 89 },
+  { coreRgb: [64, 178, 180], edgeRgb: [98, 192, 160], hasDendrites: false, salt: 89 },
+  // 6: Luminous Neon-Lime & Sunny Chartreuse Under-Wash
+  { coreRgb: [148, 212, 62], edgeRgb: [224, 214, 74], hasDendrites: false, coreAlpha: 0.2, salt: 107 },
+  // 7: Warm Coral-Peach & Salmon Translucent Tissue Stain
+  { coreRgb: [228, 118, 106], edgeRgb: [238, 166, 146], hasDendrites: false, coreAlpha: 0.22, salt: 127 },
+  // 8: Deep Espresso & Raw Umber Earthy Dry-Wash Cloud
+  { coreRgb: [78, 48, 38], edgeRgb: [118, 86, 72], hasDendrites: false, coreAlpha: 0.28, salt: 149 },
+  // 9: Intense Bleeding Scarlet Capillary Ink Bloom on Vellum
+  { coreRgb: [212, 22, 34], edgeRgb: [234, 78, 92], hasDendrites: true, dendriteStrength: 1.45, coreAlpha: 0.32, salt: 173 },
 ];
 
 function createOrganicWashStamp(spec: WashSpec, size: number, seed: number): HTMLCanvasElement {
@@ -38,6 +52,7 @@ function createOrganicWashStamp(spec: WashSpec, size: number, seed: number): HTM
   const cy = size * 0.5;
   const [cr, cg, cb] = spec.coreRgb;
   const [er, eg, eb] = spec.edgeRgb;
+  const baseCoreAlpha = spec.coreAlpha ?? 0.24;
 
   // Build layered organic irregular pigment lobes (no sterile circular gradient!)
   for (let layer = 0; layer < 5; layer++) {
@@ -84,10 +99,13 @@ function createOrganicWashStamp(spec: WashSpec, size: number, seed: number): HTM
       cy + oy,
       baseR * 1.15
     );
-    grad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${layer === 0 ? 0.24 : 0.14})`);
-    grad.addColorStop(0.68, `rgba(${er}, ${eg}, ${eb}, 0.12)`);
+    grad.addColorStop(
+      0,
+      `rgba(${cr}, ${cg}, ${cb}, ${layer === 0 ? baseCoreAlpha : baseCoreAlpha * 0.58})`
+    );
+    grad.addColorStop(0.68, `rgba(${er}, ${eg}, ${eb}, ${baseCoreAlpha * 0.52})`);
     // Subtle watercolor drying caulking ring near edge
-    grad.addColorStop(0.86, `rgba(${cr}, ${cg}, ${cb}, 0.16)`);
+    grad.addColorStop(0.86, `rgba(${cr}, ${cg}, ${cb}, ${baseCoreAlpha * 0.66})`);
     grad.addColorStop(1, `rgba(${er}, ${eg}, ${eb}, 0)`);
 
     ctx.fillStyle = grad;
@@ -95,28 +113,33 @@ function createOrganicWashStamp(spec: WashSpec, size: number, seed: number): HTM
     ctx.restore();
   }
 
-  // Feathery wet-ink capillary dendrites bleeding along paper fibers (for crimson & indigo blooms)
+  // Feathery wet-ink capillary dendrites bleeding along paper fibers
   if (spec.hasDendrites) {
+    const strength = spec.dendriteStrength ?? 1.0;
+    const count = Math.round(28 * strength);
     ctx.save();
     ctx.lineCap = 'round';
-    for (let d = 0; d < 28; d++) {
+    for (let d = 0; d < count; d++) {
       const ang =
-        (d / 28) * Math.PI * 2 +
+        (d / count) * Math.PI * 2 +
         (hash2(d, 41, seed + spec.salt) - 0.5) * 0.25;
       const startR = size * (0.14 + hash2(d, 42, seed + spec.salt) * 0.12);
-      const len = size * (0.08 + hash2(d, 43, seed + spec.salt) * 0.14);
+      const len = size * (0.08 + hash2(d, 43, seed + spec.salt) * 0.15 * strength);
 
       let x = cx + Math.cos(ang) * startR;
       let y = cy + Math.sin(ang) * startR;
       let curAng = ang;
 
-      ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${0.24 + hash2(d, 44, seed + spec.salt) * 0.22})`;
-      ctx.lineWidth = 1.2 + hash2(d, 45, seed + spec.salt) * 1.6;
+      ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${Math.min(
+        0.58,
+        (0.24 + hash2(d, 44, seed + spec.salt) * 0.22) * strength
+      )})`;
+      ctx.lineWidth = (1.1 + hash2(d, 45, seed + spec.salt) * 1.6) * Math.min(1.25, strength);
       ctx.beginPath();
       ctx.moveTo(x, y);
 
       for (let seg = 1; seg <= 4; seg++) {
-        curAng += (hash2(d * 5 + seg, 46, seed + spec.salt) - 0.5) * 0.65;
+        curAng += (hash2(d * 5 + seg, 46, seed + spec.salt) - 0.5) * 0.68;
         const step = len * 0.26;
         x += Math.cos(curAng) * step;
         y += Math.sin(curAng) * step;

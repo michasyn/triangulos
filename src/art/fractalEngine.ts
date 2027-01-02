@@ -54,11 +54,15 @@ interface CachedCellData {
   flip: boolean;
   densityField: number;
   isCutPaperBand: boolean;
+  cutPaperWide: boolean;
   cutPaperColor: string;
   isSilverBand: boolean;
   isSecondaryCluster: boolean;
+  hasWhiteThread: boolean;
+  whiteThreadColor: string;
   isFlockRiver: boolean;
   flockColor: string;
+  flockBold: boolean;
   flockTris: CachedFlockTri[] | null;
   isMicroLace: boolean;
   washStampIdx: number; // -1 if none
@@ -102,8 +106,18 @@ export interface PointerInput {
   isTouch: boolean;
 }
 
-const CUT_PAPER_COLORS = ['#F1EFEA', '#C8B5D3', '#B4C5D6', '#EAE5DB'];
-const FLOCK_COLORS = ['#1E3A8A', '#26242B', '#A81D2B', '#F0EDE6'];
+const DARK_INK_COLORS = new Set([
+  '#252227',
+  '#4A4652',
+  '#5E5B64',
+  '#46444C',
+  '#4E3126',
+  '#26242B',
+  '#3A3840',
+  '#343A48',
+  '#22308A',
+  '#283688',
+]);
 
 export class TriangleFractalEngine {
   public seed: number;
@@ -116,7 +130,8 @@ export class TriangleFractalEngine {
   private fracZoom = 0.25;
   private camX = 0;
   private camY = 0;
-  private panPhase = 0;
+  private panDriftX = 0;
+  private panDriftY = 0;
 
   // Continuous screen-space paper texture scroll (never jumps on wrap or zoom level shift!)
   private paperScrollX = 0;
@@ -208,7 +223,8 @@ export class TriangleFractalEngine {
     this.fracZoom = 0.28;
     this.camX = 0.35;
     this.camY = -0.22;
-    this.panPhase = 0;
+    this.panDriftX = 0;
+    this.panDriftY = 0;
     this.paperScrollX = 0;
     this.paperScrollY = 0;
     this.rotation = 0;
@@ -496,7 +512,8 @@ export class TriangleFractalEngine {
 
     this.camX -= worldDx / unitPx;
     this.camY -= worldDy / unitPx;
-    this.panPhase += (dxPx * 0.7 + dyPx * 0.5) / 1100;
+    this.panDriftX += worldDx / 680;
+    this.panDriftY += worldDy / 680;
 
     // Smooth screen-space paper texture scroll (never jumps on wrap!)
     this.paperScrollX = (this.paperScrollX + dxPx * 0.28) % 512;
@@ -717,35 +734,66 @@ export class TriangleFractalEngine {
     const washField = fbm2D(hx * 0.25, hy * 0.25, level * 13 + 5, this.seed + 19);
     const patchField = fbm2D(hx * 0.31 + 4.2, hy * 0.31 - 2.8, level * 17 + 9, this.seed + 41);
 
-    const isCutPaperBand = Math.abs(ribbonField - 0.44) < 0.068;
-    const isSilverBand = Math.abs(ribbonField - 0.62) < 0.055;
-    const isSecondaryCluster = ribbonField > 0.55;
-    const isFlockRiver = Math.abs(flockField - 0.48) < 0.058;
-    const isMicroLace = Math.abs(flockField - 0.64) < 0.048;
+    const isCutPaperBand =
+      biome.cutPaperBandWidth > 0 &&
+      biome.cutPaperColors.length > 0 &&
+      Math.abs(ribbonField - 0.44) < biome.cutPaperBandWidth;
+    const isSilverBand =
+      biome.silverBandWidth > 0 && Math.abs(ribbonField - 0.62) < biome.silverBandWidth;
+    const isSecondaryCluster = ribbonField > 0.54;
+    const hasWhiteThread =
+      biome.whiteThreadChance > 0 &&
+      hash3(hx, hy, level * 19 + 5, this.seed + 131) < biome.whiteThreadChance;
+    const isFlockRiver =
+      biome.flockBandWidth > 0 &&
+      biome.flockCount > 0 &&
+      biome.flockColors.length > 0 &&
+      Math.abs(flockField - 0.48) < biome.flockBandWidth;
+    const isMicroLace =
+      biome.microLaceBandWidth > 0 &&
+      Math.abs(flockField - 0.66) < biome.microLaceBandWidth;
 
-    const cutIdx = Math.floor(hash3(hx >> 2, hy >> 2, level * 7 + 1, this.seed + 59) * CUT_PAPER_COLORS.length);
-    const flockIdx = Math.floor(hash3(hx >> 2, hy >> 2, level * 7 + 2, this.seed + 83) * FLOCK_COLORS.length);
+    const cutPalette = biome.cutPaperColors;
+    const cutIdx =
+      cutPalette.length > 0
+        ? Math.floor(hash3(hx >> 2, hy >> 2, level * 7 + 1, this.seed + 59) * cutPalette.length)
+        : 0;
+    const flockPalette = biome.flockColors;
+    const flockIdx =
+      flockPalette.length > 0
+        ? Math.floor(hash3(hx >> 2, hy >> 2, level * 7 + 2, this.seed + 83) * flockPalette.length)
+        : 0;
 
     let flockTris: CachedFlockTri[] | null = null;
     if (isFlockRiver) {
       flockTris = [];
-      for (let f = 0; f < 4; f++) {
+      const radiusBoost = biome.flockBold ? 1.24 : 1.0;
+      for (let f = 0; f < biome.flockCount; f++) {
         flockTris.push({
           ang: hash4(hx, hy, level, 90 + f, this.seed) * Math.PI * 2,
-          dist: 0.1 + hash4(hx, hy, level, 98 + f, this.seed) * 0.34,
-          triR: 0.065 + hash4(hx, hy, level, 106 + f, this.seed) * 0.075,
+          dist: 0.08 + hash4(hx, hy, level, 98 + f, this.seed) * 0.38,
+          triR: (0.062 + hash4(hx, hy, level, 106 + f, this.seed) * 0.078) * radiusBoost,
           rot: hash4(hx, hy, level, 114 + f, this.seed) * Math.PI * 2,
         });
       }
     }
 
     const washRoll = hash3(hx, hy, level * 41 + 3, this.seed + 29);
-    const hasWashStamp = washField > 0.58 && washRoll < 0.32;
+    const hasWashStamp =
+      biome.preferredWashes.length > 0 &&
+      washField > biome.washThreshold &&
+      washRoll < biome.washRollChance;
     const washStampIdx = hasWashStamp
-      ? Math.floor(hash3(hx, hy, level * 41 + 7, this.seed + 91) * 6)
+      ? biome.preferredWashes[
+          Math.floor(
+            hash3(hx, hy, level * 41 + 7, this.seed + 91) * biome.preferredWashes.length
+          )
+        ]
       : -1;
 
-    const hasPatch = Boolean(biome.patchFill && biome.patchChance > 0 && patchField > 1 - biome.patchChance);
+    const hasPatch = Boolean(
+      biome.patchFill && biome.patchChance > 0 && patchField > 1 - biome.patchChance
+    );
     const t0 = hash4(hx, hy, level, 11, this.seed);
     const t1 = hash4(hx, hy, level, 12, this.seed);
 
@@ -758,17 +806,26 @@ export class TriangleFractalEngine {
       flip,
       densityField,
       isCutPaperBand,
-      cutPaperColor: CUT_PAPER_COLORS[cutIdx],
+      cutPaperWide: biome.cutPaperWide,
+      cutPaperColor: cutPalette[cutIdx] ?? '#F1EFEA',
       isSilverBand,
       isSecondaryCluster,
+      hasWhiteThread,
+      whiteThreadColor: biome.whiteThreadColor,
       isFlockRiver,
-      flockColor: FLOCK_COLORS[flockIdx],
+      flockColor: flockPalette[flockIdx] ?? '#1E3A8A',
+      flockBold: biome.flockBold,
       flockTris,
       isMicroLace,
       washStampIdx,
-      washScale: 1.85 + hash3(hx, hy, level * 41 + 9, this.seed) * 1.9,
+      washScale: 1.9 + hash3(hx, hy, level * 41 + 9, this.seed) * 2.15,
       washAngle: hash3(hx, hy, level * 41 + 11, this.seed) * Math.PI * 2,
-      washAlpha: smoothstep(0.58, 0.86, washField) * 0.92,
+      washAlpha: Math.min(
+        1.0,
+        smoothstep(biome.washThreshold, Math.min(0.95, biome.washThreshold + 0.3), washField) *
+          0.9 *
+          biome.washIntensity
+      ),
       hasPatch,
       patchTri0: t0 <= 0.74,
       patchTri1: t1 <= 0.74,
@@ -783,8 +840,8 @@ export class TriangleFractalEngine {
       kinkB1: (hash4(hx, hy, level, 64, this.seed) - 0.5) * 0.085,
       kinkA2: (hash4(hx, hy, level, 65, this.seed) - 0.5) * 0.085,
       kinkB2: (hash4(hx, hy, level, 66, this.seed) - 0.5) * 0.085,
-      hasHub: (hubChance < 0.34 && densityField > 0.4) || isMicroLace,
-      hubFine: hubChance < 0.18 || isMicroLace,
+      hasHub: (hubChance < biome.hubRate && densityField > 0.36) || isMicroLace,
+      hubFine: hubChance < biome.hubRate * 0.55 || isMicroLace,
       hubU: u,
       hubV: v,
     };
@@ -1060,7 +1117,8 @@ export class TriangleFractalEngine {
     const continuousDepth = this.baseLevel + this.fracZoom;
     const atmosphere: BackgroundAtmosphere = sampleBackgroundAtmosphere(
       continuousDepth,
-      this.panPhase,
+      this.panDriftX,
+      this.panDriftY,
       this.seed
     );
     this.currentDarkness = atmosphere.darkness;
@@ -1498,11 +1556,30 @@ export class TriangleFractalEngine {
             const useSecondary = cell.isSecondaryCluster && eRand < 0.56;
             const color = useSecondary ? biome.secondaryStroke : biome.primaryStroke;
             const isThin = eRand < 0.34;
-            if (biome.underStroke && !isThin && eRand > 0.6) {
-              this.pushSimpleHandEdge(`halo|${biome.underStroke}`, p0x, p0y, p1x, p1y, kA * 0.8, 0.02);
+
+            if (biome.underStroke && !isThin) {
+              const haloCutoff =
+                biome.strokeTier === 'monumental' || biome.strokeTier === 'bold' ? 0.45 : 0.6;
+              if (eRand > haloCutoff) {
+                this.pushSimpleHandEdge(`halo|${biome.underStroke}`, p0x, p0y, p1x, p1y, kA * 0.8, 0.025);
+              }
             }
 
-            if (isThin) {
+            if (biome.strokeTier === 'fine') {
+              this.pushSimpleHandEdge(`markerFine|${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
+            } else if (biome.strokeTier === 'monumental') {
+              if (isThin) {
+                this.pushHandEdge(`markerBold|${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.032);
+              } else {
+                this.pushHandEdge(`markerMonumental|${color}`, p0x, p0y, p1x, p1y, kA * 0.72, kB * 0.72, 0.028);
+              }
+            } else if (biome.strokeTier === 'bold') {
+              if (isThin) {
+                this.pushSimpleHandEdge(`markerThin|${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
+              } else {
+                this.pushHandEdge(`markerHeavy|${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.034);
+              }
+            } else if (isThin) {
               this.pushSimpleHandEdge(`markerThin|${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
             } else {
               this.pushHandEdge(`markerBold|${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.036);
@@ -1512,8 +1589,30 @@ export class TriangleFractalEngine {
               this.pushSimpleHandEdge(`sketch|${color}`, p0x, p0y, p1x, p1y, -kB * 1.35, 0.055);
             }
 
-            if (cell.isCutPaperBand && eRand > 0.22 && cutPaperWeight > 0.01) {
-              this.pushHandEdge(`paper|${cell.cutPaperColor}`, p0x, p0y, p1x, p1y, kA * 0.22, kB * 0.22, 0.0);
+            if (cell.hasWhiteThread && eRand > 0.24) {
+              this.pushSimpleHandEdge(
+                `chalkThread|${cell.whiteThreadColor}`,
+                p0x,
+                p0y,
+                p1x,
+                p1y,
+                -kA * 0.9,
+                0.045
+              );
+            }
+
+            if (cell.isCutPaperBand && eRand > 0.2 && cutPaperWeight > 0.01) {
+              const paperBucket = cell.cutPaperWide ? 'paperWide|' : 'paper|';
+              this.pushHandEdge(
+                `${paperBucket}${cell.cutPaperColor}`,
+                p0x,
+                p0y,
+                p1x,
+                p1y,
+                kA * 0.2,
+                kB * 0.2,
+                0.0
+              );
             }
 
             if (cell.isSilverBand && eRand > 0.28 && cutPaperWeight > 0.01) {
@@ -1562,10 +1661,11 @@ export class TriangleFractalEngine {
 
         // 4) Detached hand-drawn mini-triangle flocks (rotated rigidly with stratum!)
         if (cell.flockTris && flockWeight > 0.01) {
-          let fArr = this.flockBatchMap.get(cell.flockColor);
+          const flockKey = `${cell.flockColor}|${cell.flockBold ? '1' : '0'}`;
+          let fArr = this.flockBatchMap.get(flockKey);
           if (!fArr) {
             fArr = [];
-            this.flockBatchMap.set(cell.flockColor, fArr);
+            this.flockBatchMap.set(flockKey, fArr);
           }
           const cxCell = (ax + bx + cxPt + dxPt) * 0.25;
           const cyCell = (ay + by + cyPt + dyPt) * 0.25;
@@ -1675,15 +1775,18 @@ export class TriangleFractalEngine {
       );
     }
 
-    // 3c) Translucent felt-tip markers (thin, bold, and imperfect sketchy double-traces)
+    // 3c) Translucent felt-tip markers (fine, thin, bold, heavy, monumental & sketchy double-traces)
     if (brushWeight > 0.01) {
+      const fineW = Math.max(0.55, baseStrokePx * 0.48);
       const thinW = Math.max(0.65, baseStrokePx * 0.62);
       const boldW = Math.max(1.1, baseStrokePx * 1.18);
+      const heavyW = Math.max(1.35, baseStrokePx * 1.46);
+      const monumentalW = Math.max(2.1, baseStrokePx * 2.18);
       const sketchW = Math.max(0.45, baseStrokePx * 0.38);
       const innerTraceWeight = smoothstep(1.8, 2.8, boldW);
 
       const drawMarkerHero = (color: string, coords: number[], width: number, alphaMul: number) => {
-        const isDarkInk = color === '#252227';
+        const isDarkInk = DARK_INK_COLORS.has(color);
         const baseA = masterAlpha * brushWeight * alphaMul;
         if (isDarkInk && chalkBoost > 0.02) {
           if (inkOnLightWeight > 0.02) {
@@ -1696,7 +1799,7 @@ export class TriangleFractalEngine {
       };
 
       const drawMarkerSimple = (color: string, coords: number[], width: number, alphaMul: number) => {
-        const isDarkInk = color === '#252227';
+        const isDarkInk = DARK_INK_COLORS.has(color);
         const baseA = masterAlpha * brushWeight * alphaMul;
         if (isDarkInk && chalkBoost > 0.02) {
           if (inkOnLightWeight > 0.02) {
@@ -1708,12 +1811,10 @@ export class TriangleFractalEngine {
         }
       };
 
-      renderSimpleGroup('markerThin|', (color, coords) => drawMarkerSimple(color, coords, thinW, 0.72));
-
-      renderHeroGroup('markerBold|', (color, coords) => {
-        drawMarkerHero(color, coords, boldW, 0.74);
+      const drawHeroWithInnerTrace = (color: string, coords: number[], width: number, alphaMul: number) => {
+        drawMarkerHero(color, coords, width, alphaMul);
         if (innerTraceWeight > 0.01) {
-          const isDarkInk = color === '#252227';
+          const isDarkInk = DARK_INK_COLORS.has(color);
           const traceAlpha = masterAlpha * brushWeight * innerTraceWeight * 0.32;
           if (isDarkInk && chalkBoost > 0.02) {
             if (inkOnLightWeight > 0.02) {
@@ -1721,7 +1822,7 @@ export class TriangleFractalEngine {
                 ctx,
                 coords,
                 color,
-                boldW * 0.42,
+                width * 0.42,
                 traceAlpha * inkOnLightWeight,
                 'butt',
                 'bevel',
@@ -1733,7 +1834,7 @@ export class TriangleFractalEngine {
               ctx,
               coords,
               '#FAF7F0',
-              boldW * 0.42,
+              width * 0.42,
               traceAlpha * chalkBoost,
               'butt',
               'bevel',
@@ -1745,7 +1846,7 @@ export class TriangleFractalEngine {
               ctx,
               coords,
               color,
-              boldW * 0.42,
+              width * 0.42,
               traceAlpha,
               'butt',
               'bevel',
@@ -1754,21 +1855,51 @@ export class TriangleFractalEngine {
             );
           }
         }
-      });
+      };
 
+      renderSimpleGroup('markerFine|', (color, coords) => drawMarkerSimple(color, coords, fineW, 0.72));
+      renderSimpleGroup('markerThin|', (color, coords) => drawMarkerSimple(color, coords, thinW, 0.72));
+      renderHeroGroup('markerBold|', (color, coords) => drawHeroWithInnerTrace(color, coords, boldW, 0.74));
+      renderHeroGroup('markerHeavy|', (color, coords) => drawHeroWithInnerTrace(color, coords, heavyW, 0.78));
+      renderHeroGroup('markerMonumental|', (color, coords) => drawHeroWithInnerTrace(color, coords, monumentalW, 0.84));
       renderSimpleGroup('sketch|', (color, coords) => drawMarkerSimple(color, coords, sketchW, 0.44));
+
+      // Crisp chalk-white & rice-paper fibrous thread overlays (Photos 2, 11, 13)
+      const chalkThreadW = Math.max(0.75, baseStrokePx * 0.56);
+      renderSimpleGroup('chalkThread|', (color, coords) => {
+        if (inkOnLightWeight > 0.15) {
+          this.flushSimplePolylines(
+            ctx,
+            coords,
+            'rgba(48, 40, 36, 0.2)',
+            chalkThreadW + 0.9,
+            masterAlpha * brushWeight * inkOnLightWeight * 0.42,
+            0.55,
+            0.65
+          );
+        }
+        this.flushSimplePolylines(
+          ctx,
+          coords,
+          color,
+          chalkThreadW,
+          masterAlpha * brushWeight * (0.78 + chalkBoost * 0.14)
+        );
+      });
     }
 
     // 3d) Detached hand-drawn mini-triangle flocks (smooth dark<->chalk crossfade!)
     if (flockWeight > 0.01) {
       const flockW = Math.max(0.7, cellPx * 0.011);
-      for (const [color, tris] of this.flockBatchMap.entries()) {
+      for (const [flockKey, tris] of this.flockBatchMap.entries()) {
         if (tris.length === 0) continue;
-        const isWhiteCutout = color === '#F0EDE6';
-        const isDarkFlock = color === '#26242B';
+        const sepIdx = flockKey.lastIndexOf('|');
+        const color = sepIdx >= 0 ? flockKey.slice(0, sepIdx) : flockKey;
+        const isBoldFlock = sepIdx >= 0 ? flockKey.slice(sepIdx + 1) === '1' : color === '#F0EDE6';
+        const isDarkFlock = DARK_INK_COLORS.has(color);
 
-        ctx.lineWidth = isWhiteCutout ? flockW * 1.9 : flockW;
-        ctx.lineJoin = isWhiteCutout ? 'miter' : 'bevel';
+        ctx.lineWidth = isBoldFlock ? flockW * 2.05 : flockW;
+        ctx.lineJoin = isBoldFlock ? 'miter' : 'bevel';
         ctx.beginPath();
         for (let i = 0; i < tris.length; i += 6) {
           ctx.moveTo(tris[i], tris[i + 1]);
@@ -1777,7 +1908,7 @@ export class TriangleFractalEngine {
           ctx.closePath();
         }
 
-        const baseFlockA = masterAlpha * flockWeight * (isWhiteCutout ? 0.82 : 0.72);
+        const baseFlockA = masterAlpha * flockWeight * (isBoldFlock ? 0.86 : 0.74);
         if (isDarkFlock && chalkBoost > 0.02) {
           if (inkOnLightWeight > 0.02) {
             ctx.globalAlpha = baseFlockA * inkOnLightWeight;
@@ -1795,7 +1926,7 @@ export class TriangleFractalEngine {
       }
     }
 
-    // 3e) Crisp white negative-space thread lines over crimson patches
+    // 3e) Crisp white negative-space thread lines over crimson/ochre patches
     if (washAlpha > 0.01) {
       const threadW = Math.max(0.8, cellPx * 0.013);
       renderSimpleGroup('thread|', (color, coords) => {
@@ -1840,31 +1971,35 @@ export class TriangleFractalEngine {
         );
       });
 
-      // 3g) Sharp-edged opaque cut-paper geometric ribbons with physical paper cast shadow
-      const paperW = Math.max(2.4, baseStrokePx * 2.35);
-      const shadowOff = Math.max(1.2, paperW * 0.24);
-      renderHeroGroup('paper|', (color, coords) => {
-        this.flushBatchedPolylines(
-          ctx,
-          coords,
-          'rgba(20, 16, 14, 0.9)',
-          paperW,
-          masterAlpha * cutPaperWeight * 0.2,
-          'butt',
-          'miter',
-          shadowOff,
-          shadowOff * 1.15
-        );
-        this.flushBatchedPolylines(
-          ctx,
-          coords,
-          color,
-          paperW,
-          masterAlpha * cutPaperWeight * 0.95,
-          'butt',
-          'miter'
-        );
-      });
+      // 3g) Sharp-edged opaque cut-paper geometric ribbons (standard & monumental wide)
+      const renderCutPaperGroup = (prefix: string, widthPx: number) => {
+        const shadowOff = Math.max(1.2, widthPx * 0.24);
+        renderHeroGroup(prefix, (color, coords) => {
+          this.flushBatchedPolylines(
+            ctx,
+            coords,
+            'rgba(20, 16, 14, 0.9)',
+            widthPx,
+            masterAlpha * cutPaperWeight * 0.21,
+            'butt',
+            'miter',
+            shadowOff,
+            shadowOff * 1.15
+          );
+          this.flushBatchedPolylines(
+            ctx,
+            coords,
+            color,
+            widthPx,
+            masterAlpha * cutPaperWeight * 0.95,
+            'butt',
+            'miter'
+          );
+        });
+      };
+
+      renderCutPaperGroup('paper|', Math.max(2.3, baseStrokePx * 2.25));
+      renderCutPaperGroup('paperWide|', Math.max(3.6, baseStrokePx * 3.55));
     }
 
     // PASS 4: Batched ink-pooling vertex dots with smooth light<->dark color crossfade
