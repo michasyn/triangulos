@@ -64,6 +64,10 @@ interface CachedCellData {
   flockColor: string;
   flockBold: boolean;
   flockTris: CachedFlockTri[] | null;
+  streamWashColor: string | null;
+  streamCoreTris: Float32Array | null;
+  streamGhostTris: Float32Array | null;
+  streamDots: Float32Array | null;
   isMicroLace: boolean;
   washStampIdx: number; // -1 if none
   washScale: number;
@@ -115,8 +119,21 @@ const DARK_INK_COLORS = new Set([
   '#26242B',
   '#3A3840',
   '#343A48',
+  '#3B4252',
   '#22308A',
   '#283688',
+  '#1F2B86',
+  '#263496',
+  '#2F3F9E',
+  '#1F2D8A',
+  '#263B9E',
+  '#1E3A8A',
+  '#27439A',
+  '#263486',
+  '#2A3682',
+  '#243086',
+  '#233B92',
+  '#243892',
 ]);
 
 export class TriangleFractalEngine {
@@ -189,6 +206,10 @@ export class TriangleFractalEngine {
   private batchMap = new Map<string, number[]>();
   private simpleBatchMap = new Map<string, number[]>();
   private flockBatchMap = new Map<string, number[]>();
+  private streamWashBatchMap = new Map<string, number[]>();
+  private streamGhostBatchMap = new Map<string, number[]>();
+  private streamCoreBatchMap = new Map<string, number[]>();
+  private streamDotBatchMap = new Map<string, number[]>();
 
   // Viewport tracking
   private width = 1280;
@@ -759,13 +780,40 @@ export class TriangleFractalEngine {
         ? Math.floor(hash3(hx >> 2, hy >> 2, level * 7 + 1, this.seed + 59) * cutPalette.length)
         : 0;
     const flockPalette = biome.flockColors;
+
+    let useStream = false;
+    if (biome.flockBandWidth > 0 && flockPalette.length > 0) {
+      if (biome.flockStyle === 'stream') {
+        useStream = true;
+      } else if (biome.flockStyle === 'mixed') {
+        const mixField = fbm2D(hx * 0.09 + 5.2, hy * 0.09 - 9.1, level * 11 + 13, this.seed + 307);
+        useStream = mixField >= 0.42;
+      }
+    }
+
+    // Broader color coherence for flowing mosaic rivers so streams hold a unified hue across bends
+    const colorShift = useStream ? 3 : 2;
     const flockIdx =
       flockPalette.length > 0
-        ? Math.floor(hash3(hx >> 2, hy >> 2, level * 7 + 2, this.seed + 83) * flockPalette.length)
+        ? Math.floor(
+            hash3(hx >> colorShift, hy >> colorShift, level * 7 + 2, this.seed + 83) *
+              flockPalette.length
+          )
         : 0;
 
     let flockTris: CachedFlockTri[] | null = null;
-    if (isFlockRiver) {
+    let streamCoreTris: Float32Array | null = null;
+    let streamGhostTris: Float32Array | null = null;
+    let streamDots: Float32Array | null = null;
+
+    if (useStream) {
+      const streamData = this.buildStreamMosaic(level, hx, hy, biome);
+      if (streamData) {
+        streamCoreTris = streamData.coreTris;
+        streamGhostTris = streamData.ghostTris;
+        streamDots = streamData.dots;
+      }
+    } else if (isFlockRiver) {
       flockTris = [];
       const radiusBoost = biome.flockBold ? 1.24 : 1.0;
       for (let f = 0; f < biome.flockCount; f++) {
@@ -812,10 +860,14 @@ export class TriangleFractalEngine {
       isSecondaryCluster,
       hasWhiteThread,
       whiteThreadColor: biome.whiteThreadColor,
-      isFlockRiver,
-      flockColor: flockPalette[flockIdx] ?? '#1E3A8A',
+      isFlockRiver: isFlockRiver || streamCoreTris !== null,
+      flockColor: flockPalette[flockIdx] ?? '#1F2B86',
       flockBold: biome.flockBold,
       flockTris,
+      streamWashColor: streamCoreTris !== null ? biome.streamWashColor : null,
+      streamCoreTris,
+      streamGhostTris,
+      streamDots,
       isMicroLace,
       washStampIdx,
       washScale: 1.9 + hash3(hx, hy, level * 41 + 9, this.seed) * 2.15,
@@ -848,6 +900,228 @@ export class TriangleFractalEngine {
 
     lvlMap.set(key, data);
     return data;
+  }
+
+  /**
+   * Generates a flowing mosaic stream of tightly packed alternating hand-drawn triangles
+   * inside cell (hx, hy) on an edge-consistent 3x3 sub-lattice.
+   * Seamlessly transitions along the meandering S-curve between:
+   * - Narrow rapids (finer subdivided mosaic triangles)
+   * - Wide stepping-stone mosaic curves (alternating triangles with crisp paper gaps)
+   * - Connected fineliner ink nets with vertex pooling dots (fuseT -> 1)
+   * - Faint drifting ghost-echo triangles along the outer bank of the stream
+   */
+  private buildStreamMosaic(
+    level: number,
+    hx: number,
+    hy: number,
+    biome: BiomeStyle
+  ): {
+    coreTris: Float32Array | null;
+    ghostTris: Float32Array | null;
+    dots: Float32Array | null;
+  } | null {
+    const skew = (level & 1) === 0 ? 0.5 : -0.5;
+
+    const sampleStreamVal = (twx: number, twy: number): number => {
+      const warpX =
+        (fbm2D(twx * 0.14 + 3.1, twy * 0.14 - 5.4, level * 15 + 1, this.seed + 211) - 0.5) * 2.4;
+      const warpY =
+        (fbm2D(twx * 0.14 - 6.7, twy * 0.14 + 2.3, level * 15 + 2, this.seed + 223) - 0.5) * 2.4;
+      return fbm2D(
+        (twx + warpX) * 0.17 - 8.3,
+        (twy + warpY) * 0.17 + 14.1,
+        level * 15 + 3,
+        this.seed + 109
+      );
+    };
+
+    // Fast cell-center early-out skips ~70% of cells outside stream proximity
+    const cellWx = hx + 0.5 + (hy + 0.5) * skew;
+    const cellWy = (hy + 0.5) * ROW_SCALE;
+    const centerVal = sampleStreamVal(cellWx, cellWy);
+    const maxReach = Math.max(0.14, biome.flockBandWidth * 2.5) + 0.15;
+    if (Math.abs(centerVal - 0.5) > maxReach) return null;
+
+    // 4x4 sub-lattice vertices with bit-for-bit identical tangential jitter on shared cell edges
+    const gs = new Float32Array(16);
+    const gt = new Float32Array(16);
+    for (let it = 0; it <= 3; it++) {
+      for (let is = 0; is <= 3; is++) {
+        const subX = hx * 3 + is;
+        const subY = hy * 3 + it;
+        let s = is / 3;
+        let t = it / 3;
+        const innerS = is > 0 && is < 3;
+        const innerT = it > 0 && it < 3;
+
+        if (innerS && innerT) {
+          s += (hash3(subX, subY, level * 31 + 1, this.seed + 401) - 0.5) * 0.15;
+          t += (hash3(subX, subY, level * 31 + 2, this.seed + 409) - 0.5) * 0.15;
+        } else if (innerS) {
+          s += (hash3(subX, subY, level * 31 + 1, this.seed + 401) - 0.5) * 0.11;
+        } else if (innerT) {
+          t += (hash3(subX, subY, level * 31 + 2, this.seed + 409) - 0.5) * 0.11;
+        }
+
+        const idx = it * 4 + is;
+        gs[idx] = s;
+        gt[idx] = t;
+      }
+    }
+
+    const coreOut: number[] = [];
+    const ghostOut: number[] = [];
+    const dotsOut: number[] = [];
+    const dotEmitted = new Uint8Array(16);
+
+    const pushShrunkTri = (
+      target: number[],
+      s0: number,
+      t0: number,
+      s1: number,
+      t1: number,
+      s2: number,
+      t2: number,
+      scale: number,
+      rotNudge: number,
+      driftS: number,
+      driftT: number
+    ) => {
+      const sc = (s0 + s1 + s2) / 3;
+      const tc = (t0 + t1 + t2) / 3;
+      const ns0 = sc + (s0 - sc) * scale + (s1 - s0) * rotNudge + driftS;
+      const nt0 = tc + (t0 - tc) * scale + (t1 - t0) * rotNudge + driftT;
+      const ns1 = sc + (s1 - sc) * scale + (s2 - s1) * rotNudge + driftS;
+      const nt1 = tc + (t1 - tc) * scale + (t2 - t1) * rotNudge + driftT;
+      const ns2 = sc + (s2 - sc) * scale + (s0 - s2) * rotNudge + driftS;
+      const nt2 = tc + (t2 - tc) * scale + (t0 - t2) * rotNudge + driftT;
+      target.push(ns0, nt0, ns1, nt1, ns2, nt2);
+    };
+
+    const emitSubTri = (i0: number, i1: number, i2: number, triIdx: number) => {
+      const s0 = gs[i0];
+      const t0 = gt[i0];
+      const s1 = gs[i1];
+      const t1 = gt[i1];
+      const s2 = gs[i2];
+      const t2 = gt[i2];
+
+      const sc = (s0 + s1 + s2) / 3;
+      const tc = (t0 + t1 + t2) / 3;
+      const twx = hx + sc + (hy + tc) * skew;
+      const twy = (hy + tc) * ROW_SCALE;
+
+      const sv = sampleStreamVal(twx, twy);
+      const widthMod =
+        0.62 +
+        0.78 * fbm2D(twx * 0.12 + 12.1, twy * 0.12 + 4.7, level * 15 + 5, this.seed + 239);
+      const bandDist = Math.abs(sv - 0.5);
+      const coreHalfW = Math.max(0.048, biome.flockBandWidth * 0.88) * widthMod;
+      const ghostHalfW = coreHalfW * 1.95;
+
+      if (bandDist >= ghostHalfW) return;
+
+      const triRand = hash4(hx, hy, level, 120 + triIdx, this.seed);
+      const triRand2 = hash4(hx, hy, level, 150 + triIdx, this.seed);
+
+      // Outer bank: faint hand-drawn ghost-echo triangles drifting beside the main current
+      if (bandDist >= coreHalfW) {
+        const outerT = (bandDist - coreHalfW) / Math.max(0.001, ghostHalfW - coreHalfW);
+        if (triRand < 0.46 * (1 - outerT * 0.82)) {
+          const ghostScale = 0.64 + triRand2 * 0.18;
+          const rotNudge = (triRand - 0.23) * 0.07;
+          pushShrunkTri(ghostOut, s0, t0, s1, t1, s2, t2, ghostScale, rotNudge, 0, 0);
+        }
+        return;
+      }
+
+      // Smooth mosaic <-> connected ink-net fusion along the stream
+      const fuseField = fbm2D(
+        twx * 0.14 + 19.4,
+        twy * 0.14 - 11.2,
+        level * 15 + 7,
+        this.seed + 257
+      );
+      const fuseT = smoothstep(0.45, 0.72, fuseField);
+
+      // Narrow rapids (tight low-width bends while detached): split into 4 crisp finer mosaic tris
+      if (widthMod < 0.9 && fuseT < 0.28) {
+        const m01s = (s0 + s1) * 0.5;
+        const m01t = (t0 + t1) * 0.5;
+        const m12s = (s1 + s2) * 0.5;
+        const m12t = (t1 + t2) * 0.5;
+        const m20s = (s2 + s0) * 0.5;
+        const m20t = (t2 + t0) * 0.5;
+
+        const quads: [number, number, number, number, number, number][] = [
+          [s0, t0, m01s, m01t, m20s, m20t],
+          [m01s, m01t, s1, t1, m12s, m12t],
+          [m20s, m20t, m12s, m12t, s2, t2],
+          [m01s, m01t, m12s, m12t, m20s, m20t],
+        ];
+        const edgeRatio = bandDist / Math.max(0.001, coreHalfW);
+        for (let q = 0; q < 4; q++) {
+          const qr = hash4(hx, hy, level, 180 + triIdx * 4 + q, this.seed);
+          if (edgeRatio > 0.74 && qr < 0.34) continue;
+          const [a0, b0, a1, b1, a2, b2] = quads[q];
+          const miniScale = 0.73 + qr * 0.11;
+          const miniRot = (qr - 0.5) * 0.055;
+          pushShrunkTri(coreOut, a0, b0, a1, b1, a2, b2, miniScale, miniRot, 0, 0);
+        }
+        return;
+      }
+
+      // Standard stepping-stone mosaic seamlessly expanding to 1.00 in fused net segments
+      const mosaicScale = 0.74 + triRand * 0.1;
+      const scale = mosaicScale + (1.0 - mosaicScale) * fuseT;
+      const looseAmt = 1.0 - fuseT;
+      const rotNudge = (triRand2 - 0.5) * 0.055 * looseAmt;
+      const driftS = (triRand - 0.5) * 0.016 * looseAmt;
+      const driftT = (triRand2 - 0.5) * 0.016 * looseAmt;
+
+      pushShrunkTri(coreOut, s0, t0, s1, t1, s2, t2, scale, rotNudge, driftS, driftT);
+
+      // Tiny fineliner ink pooling dots at fused net junctions (owned uniquely by is<3 && it<3)
+      if (fuseT > 0.56) {
+        const dotStrength = smoothstep(0.56, 0.84, fuseT);
+        const verts = [i0, i1, i2];
+        for (let v = 0; v < 3; v++) {
+          const vi = verts[v];
+          const vis = vi & 3;
+          const vit = vi >> 2;
+          if (vis < 3 && vit < 3 && dotEmitted[vi] === 0) {
+            dotEmitted[vi] = 1;
+            dotsOut.push(gs[vi], gt[vi], dotStrength);
+          }
+        }
+      }
+    };
+
+    // Cut every sub-quad along the short equilateral diagonal so mosaic triangles stay balanced
+    let triIdx = 0;
+    for (let it = 0; it < 3; it++) {
+      for (let is = 0; is < 3; is++) {
+        const p00 = it * 4 + is;
+        const p10 = p00 + 1;
+        const p01 = p00 + 4;
+        const p11 = p01 + 1;
+        if (skew > 0) {
+          emitSubTri(p00, p10, p01, triIdx++);
+          emitSubTri(p10, p11, p01, triIdx++);
+        } else {
+          emitSubTri(p00, p10, p11, triIdx++);
+          emitSubTri(p00, p11, p01, triIdx++);
+        }
+      }
+    }
+
+    if (coreOut.length === 0 && ghostOut.length === 0) return null;
+    return {
+      coreTris: coreOut.length > 0 ? new Float32Array(coreOut) : null,
+      ghostTris: ghostOut.length > 0 ? new Float32Array(ghostOut) : null,
+      dots: dotsOut.length > 0 ? new Float32Array(dotsOut) : null,
+    };
   }
 
   public update(dt: number, pointer: PointerInput): void {
@@ -1310,8 +1584,8 @@ export class TriangleFractalEngine {
     ctx.globalAlpha = alpha;
     ctx.strokeStyle = strokeStyle;
     ctx.lineWidth = lineWidth;
-    ctx.lineCap = 'butt';
-    ctx.lineJoin = 'bevel';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
     if (offsetX === 0 && offsetY === 0) {
       for (let i = 0; i < coords.length; i += 6) {
@@ -1423,6 +1697,7 @@ export class TriangleFractalEngine {
     const microLaceWeight = smoothstep(26, 48, cellPx);
     const chalkBoost = smoothstep(0.28, 0.75, atmosphere.darkness);
     const inkOnLightWeight = 1 - chalkBoost * 0.85;
+    const multiplyWeight = 1 - smoothstep(0.26, 0.54, atmosphere.darkness);
 
     const baseStrokePx = Math.max(0.5, cellPx * 0.03);
     const wPad = this.width + pad;
@@ -1433,6 +1708,10 @@ export class TriangleFractalEngine {
     for (const arr of this.batchMap.values()) arr.length = 0;
     for (const arr of this.simpleBatchMap.values()) arr.length = 0;
     for (const arr of this.flockBatchMap.values()) arr.length = 0;
+    for (const arr of this.streamWashBatchMap.values()) arr.length = 0;
+    for (const arr of this.streamGhostBatchMap.values()) arr.length = 0;
+    for (const arr of this.streamCoreBatchMap.values()) arr.length = 0;
+    for (const arr of this.streamDotBatchMap.values()) arr.length = 0;
 
     ctx.save();
 
@@ -1483,10 +1762,23 @@ export class TriangleFractalEngine {
               const mx = (ax + bx + cxPt + dxPt) * 0.25;
               const my = (ay + by + cyPt + dyPt) * 0.25;
               ctx.save();
-              ctx.globalAlpha = stampAlpha;
               ctx.translate(mx, my);
               ctx.rotate(cell.washAngle + angle);
-              ctx.drawImage(stamp, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+              if (multiplyWeight >= 0.99) {
+                ctx.globalCompositeOperation = 'multiply';
+                ctx.globalAlpha = stampAlpha;
+                ctx.drawImage(stamp, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+              } else if (multiplyWeight <= 0.01) {
+                ctx.globalAlpha = stampAlpha;
+                ctx.drawImage(stamp, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+              } else {
+                ctx.globalCompositeOperation = 'multiply';
+                ctx.globalAlpha = stampAlpha * multiplyWeight;
+                ctx.drawImage(stamp, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+                ctx.globalCompositeOperation = 'source-over';
+                ctx.globalAlpha = stampAlpha * (1 - multiplyWeight);
+                ctx.drawImage(stamp, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+              }
               ctx.restore();
             }
           }
@@ -1565,24 +1857,27 @@ export class TriangleFractalEngine {
               }
             }
 
+            const isRich = eRand >= 0.62;
+            const toneTag = isRich ? 'Rich|' : 'Soft|';
+
             if (biome.strokeTier === 'fine') {
-              this.pushSimpleHandEdge(`markerFine|${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
+              this.pushSimpleHandEdge(`markerFine${eRand >= 0.5 ? 'Rich|' : 'Soft|'}${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
             } else if (biome.strokeTier === 'monumental') {
               if (isThin) {
-                this.pushHandEdge(`markerBold|${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.032);
+                this.pushHandEdge(`markerBoldSoft|${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.032);
               } else {
-                this.pushHandEdge(`markerMonumental|${color}`, p0x, p0y, p1x, p1y, kA * 0.72, kB * 0.72, 0.028);
+                this.pushHandEdge(`markerMonumental${toneTag}${color}`, p0x, p0y, p1x, p1y, kA * 0.72, kB * 0.72, 0.028);
               }
             } else if (biome.strokeTier === 'bold') {
               if (isThin) {
-                this.pushSimpleHandEdge(`markerThin|${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
+                this.pushSimpleHandEdge(`markerThin${eRand >= 0.17 ? 'Rich|' : 'Soft|'}${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
               } else {
-                this.pushHandEdge(`markerHeavy|${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.034);
+                this.pushHandEdge(`markerHeavy${toneTag}${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.034);
               }
             } else if (isThin) {
-              this.pushSimpleHandEdge(`markerThin|${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
+              this.pushSimpleHandEdge(`markerThin${eRand >= 0.17 ? 'Rich|' : 'Soft|'}${color}`, p0x, p0y, p1x, p1y, kA, 0.036);
             } else {
-              this.pushHandEdge(`markerBold|${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.036);
+              this.pushHandEdge(`markerBold${toneTag}${color}`, p0x, p0y, p1x, p1y, kA, kB, 0.036);
             }
 
             if (eRand > 0.68) {
@@ -1639,7 +1934,7 @@ export class TriangleFractalEngine {
 
           const hubBucket = cell.hubFine
             ? `lace|${biome.hairlineColor}`
-            : `markerThin|${biome.secondaryStroke}`;
+            : `markerThinSoft|${biome.secondaryStroke}`;
 
           this.pushSimpleHandEdge(hubBucket, hxPt, hyPt, ax, ay, cell.kinkA0, 0.035);
           this.pushSimpleHandEdge(hubBucket, hxPt, hyPt, bx, by, cell.kinkA1, 0.035);
@@ -1659,33 +1954,115 @@ export class TriangleFractalEngine {
           }
         }
 
-        // 4) Detached hand-drawn mini-triangle flocks (rotated rigidly with stratum!)
-        if (cell.flockTris && flockWeight > 0.01) {
-          const flockKey = `${cell.flockColor}|${cell.flockBold ? '1' : '0'}`;
-          let fArr = this.flockBatchMap.get(flockKey);
-          if (!fArr) {
-            fArr = [];
-            this.flockBatchMap.set(flockKey, fArr);
-          }
-          const cxCell = (ax + bx + cxPt + dxPt) * 0.25;
-          const cyCell = (ay + by + cyPt + dyPt) * 0.25;
-          const tris = cell.flockTris;
-          for (let f = 0; f < tris.length; f++) {
-            const ft = tris[f];
-            const ang = ft.ang + angle;
-            const dist = ft.dist * cellPx;
-            const tx = cxCell + Math.cos(ang) * dist;
-            const ty = cyCell + Math.sin(ang) * dist;
-            const triR = ft.triR * cellPx;
-            const rot = ft.rot + angle;
+        // 4) Detached mini-triangle flocks & flowing mosaic triangle streams
+        if (flockWeight > 0.01) {
+          if (cell.streamCoreTris || cell.streamGhostTris) {
+            const abx = bx - ax;
+            const aby = by - ay;
+            const cdx = dxPt - cxPt;
+            const cdy = dyPt - cyPt;
 
-            const x0 = tx + Math.cos(rot) * triR;
-            const y0 = ty + Math.sin(rot) * triR;
-            const x1 = tx + Math.cos(rot + 2.15) * triR * 1.15;
-            const y1 = ty + Math.sin(rot + 2.15) * triR * 1.15;
-            const x2 = tx + Math.cos(rot + 4.35) * triR * 0.88;
-            const y2 = ty + Math.sin(rot + 4.35) * triR * 0.88;
-            fArr.push(x0, y0, x1, y1, x2, y2);
+            const projectTrisInto = (src: Float32Array, dest: number[], washDest?: number[]) => {
+              for (let i = 0; i < src.length; i += 6) {
+                const s0 = src[i];
+                const t0 = src[i + 1];
+                const s1 = src[i + 2];
+                const t1 = src[i + 3];
+                const s2 = src[i + 4];
+                const t2 = src[i + 5];
+
+                const top0x = ax + abx * s0;
+                const top0y = ay + aby * s0;
+                const x0 = top0x + (cxPt + cdx * s0 - top0x) * t0;
+                const y0 = top0y + (cyPt + cdy * s0 - top0y) * t0;
+
+                const top1x = ax + abx * s1;
+                const top1y = ay + aby * s1;
+                const x1 = top1x + (cxPt + cdx * s1 - top1x) * t1;
+                const y1 = top1y + (cyPt + cdy * s1 - top1y) * t1;
+
+                const top2x = ax + abx * s2;
+                const top2y = ay + aby * s2;
+                const x2 = top2x + (cxPt + cdx * s2 - top2x) * t2;
+                const y2 = top2y + (cyPt + cdy * s2 - top2y) * t2;
+
+                dest.push(x0, y0, x1, y1, x2, y2);
+                if (washDest) {
+                  washDest.push(x0, y0, x1, y1, x2, y2);
+                }
+              }
+            };
+
+            if (cell.streamCoreTris) {
+              let cArr = this.streamCoreBatchMap.get(cell.flockColor);
+              if (!cArr) {
+                cArr = [];
+                this.streamCoreBatchMap.set(cell.flockColor, cArr);
+              }
+              let wArr: number[] | undefined;
+              if (cell.streamWashColor) {
+                wArr = this.streamWashBatchMap.get(cell.streamWashColor);
+                if (!wArr) {
+                  wArr = [];
+                  this.streamWashBatchMap.set(cell.streamWashColor, wArr);
+                }
+              }
+              projectTrisInto(cell.streamCoreTris, cArr, wArr);
+            }
+
+            if (cell.streamGhostTris) {
+              let gArr = this.streamGhostBatchMap.get(cell.flockColor);
+              if (!gArr) {
+                gArr = [];
+                this.streamGhostBatchMap.set(cell.flockColor, gArr);
+              }
+              projectTrisInto(cell.streamGhostTris, gArr);
+            }
+
+            if (cell.streamDots) {
+              let dArr = this.streamDotBatchMap.get(cell.flockColor);
+              if (!dArr) {
+                dArr = [];
+                this.streamDotBatchMap.set(cell.flockColor, dArr);
+              }
+              const dots = cell.streamDots;
+              for (let i = 0; i < dots.length; i += 3) {
+                const s = dots[i];
+                const t = dots[i + 1];
+                const topX = ax + abx * s;
+                const topY = ay + aby * s;
+                const px = topX + (cxPt + cdx * s - topX) * t;
+                const py = topY + (cyPt + cdy * s - topY) * t;
+                dArr.push(px, py, dots[i + 2]);
+              }
+            }
+          } else if (cell.flockTris) {
+            const flockKey = `${cell.flockColor}|${cell.flockBold ? '1' : '0'}`;
+            let fArr = this.flockBatchMap.get(flockKey);
+            if (!fArr) {
+              fArr = [];
+              this.flockBatchMap.set(flockKey, fArr);
+            }
+            const cxCell = (ax + bx + cxPt + dxPt) * 0.25;
+            const cyCell = (ay + by + cyPt + dyPt) * 0.25;
+            const tris = cell.flockTris;
+            for (let f = 0; f < tris.length; f++) {
+              const ft = tris[f];
+              const ang = ft.ang + angle;
+              const dist = ft.dist * cellPx;
+              const tx = cxCell + Math.cos(ang) * dist;
+              const ty = cyCell + Math.sin(ang) * dist;
+              const triR = ft.triR * cellPx;
+              const rot = ft.rot + angle;
+
+              const x0 = tx + Math.cos(rot) * triR;
+              const y0 = ty + Math.sin(rot) * triR;
+              const x1 = tx + Math.cos(rot + 2.15) * triR * 1.15;
+              const y1 = ty + Math.sin(rot + 2.15) * triR * 1.15;
+              const x2 = tx + Math.cos(rot + 4.35) * triR * 0.88;
+              const y2 = ty + Math.sin(rot + 4.35) * triR * 0.88;
+              fArr.push(x0, y0, x1, y1, x2, y2);
+            }
           }
         }
       }
@@ -1712,12 +2089,29 @@ export class TriangleFractalEngine {
       }
     };
 
-    // 3a) Under-painting marker halos
+    const runWithWatercolorBlend = (drawPass: (alphaScale: number) => void) => {
+      if (multiplyWeight >= 0.99) {
+        ctx.globalCompositeOperation = 'multiply';
+        drawPass(1);
+        ctx.globalCompositeOperation = 'source-over';
+      } else if (multiplyWeight <= 0.01) {
+        drawPass(1);
+      } else {
+        ctx.globalCompositeOperation = 'multiply';
+        drawPass(multiplyWeight);
+        ctx.globalCompositeOperation = 'source-over';
+        drawPass(1 - multiplyWeight);
+      }
+    };
+
+    // 3a) Under-painting marker halos (authentic watercolor multiply mixing on light grounds)
     if (brushWeight > 0.01) {
-      const haloW = Math.max(1.8, baseStrokePx * 1.9);
-      const haloAlpha = masterAlpha * brushWeight * smoothstep(1.2, 2.8, haloW) * 0.45;
-      renderSimpleGroup('halo|', (color, coords) => {
-        this.flushSimplePolylines(ctx, coords, color, haloW, haloAlpha, 1.5, 1.0);
+      const haloW = Math.max(1.8, baseStrokePx * 1.95);
+      const haloAlpha = masterAlpha * brushWeight * smoothstep(1.2, 2.8, haloW) * 0.44;
+      runWithWatercolorBlend((blendScale) => {
+        renderSimpleGroup('halo|', (color, coords) => {
+          this.flushSimplePolylines(ctx, coords, color, haloW, haloAlpha * blendScale, 1.5, 1.0);
+        });
       });
     }
 
@@ -1775,7 +2169,8 @@ export class TriangleFractalEngine {
       );
     }
 
-    // 3c) Translucent felt-tip markers (fine, thin, bold, heavy, monumental & sketchy double-traces)
+    // 3c) Hand-painted felt-tip & watercolor markers:
+    //     rounded caps, soft feathered brush edges, varying pigment density & multiply mixing
     if (brushWeight > 0.01) {
       const fineW = Math.max(0.55, baseStrokePx * 0.48);
       const thinW = Math.max(0.65, baseStrokePx * 0.62);
@@ -1785,71 +2180,122 @@ export class TriangleFractalEngine {
       const sketchW = Math.max(0.45, baseStrokePx * 0.38);
       const innerTraceWeight = smoothstep(1.8, 2.8, boldW);
 
-      const drawMarkerHero = (color: string, coords: number[], width: number, alphaMul: number) => {
+      const drawMarkerHero = (
+        color: string,
+        coords: number[],
+        width: number,
+        alphaMul: number,
+        withSoftEdge: boolean
+      ) => {
         const isDarkInk = DARK_INK_COLORS.has(color);
         const baseA = masterAlpha * brushWeight * alphaMul;
-        if (isDarkInk && chalkBoost > 0.02) {
-          if (inkOnLightWeight > 0.02) {
-            this.flushBatchedPolylines(ctx, coords, color, width, baseA * inkOnLightWeight, 'butt', 'bevel');
+        const softBleed = withSoftEdge && width >= 1.5;
+
+        const paintColor = (blendScale: number) => {
+          const effA = baseA * (isDarkInk && chalkBoost > 0.02 ? inkOnLightWeight : 1) * blendScale;
+          if (effA < 0.008) return;
+          if (softBleed) {
+            // Soft feathered watercolor bleed into paper fibers (reuses batched coords!)
+            this.flushBatchedPolylines(
+              ctx,
+              coords,
+              color,
+              width * 1.42,
+              effA * 0.24,
+              'round',
+              'round'
+            );
           }
-          this.flushBatchedPolylines(ctx, coords, '#F3EFE6', width * 0.88, baseA * chalkBoost * 0.9, 'butt', 'bevel');
-        } else {
-          this.flushBatchedPolylines(ctx, coords, color, width, baseA, 'butt', 'bevel');
+          this.flushBatchedPolylines(
+            ctx,
+            coords,
+            color,
+            width,
+            effA * (softBleed ? 0.84 : 1),
+            'round',
+            'round'
+          );
+        };
+
+        if (!isDarkInk || inkOnLightWeight > 0.02) {
+          runWithWatercolorBlend(paintColor);
+        }
+
+        // Luminous chalk fallback on dark contrast grounds always draws in normal source-over
+        if (isDarkInk && chalkBoost > 0.02) {
+          const chalkA = baseA * chalkBoost * 0.9;
+          if (softBleed) {
+            this.flushBatchedPolylines(
+              ctx,
+              coords,
+              '#F3EFE6',
+              width * 1.28,
+              chalkA * 0.2,
+              'round',
+              'round'
+            );
+          }
+          this.flushBatchedPolylines(
+            ctx,
+            coords,
+            '#F3EFE6',
+            width * 0.88,
+            chalkA * (softBleed ? 0.86 : 1),
+            'round',
+            'round'
+          );
         }
       };
 
       const drawMarkerSimple = (color: string, coords: number[], width: number, alphaMul: number) => {
         const isDarkInk = DARK_INK_COLORS.has(color);
         const baseA = masterAlpha * brushWeight * alphaMul;
+        if (!isDarkInk || inkOnLightWeight > 0.02) {
+          const effMul = isDarkInk && chalkBoost > 0.02 ? inkOnLightWeight : 1;
+          runWithWatercolorBlend((blendScale) => {
+            this.flushSimplePolylines(ctx, coords, color, width, baseA * effMul * blendScale);
+          });
+        }
         if (isDarkInk && chalkBoost > 0.02) {
-          if (inkOnLightWeight > 0.02) {
-            this.flushSimplePolylines(ctx, coords, color, width, baseA * inkOnLightWeight);
-          }
           this.flushSimplePolylines(ctx, coords, '#F3EFE6', width * 0.88, baseA * chalkBoost * 0.9);
-        } else {
-          this.flushSimplePolylines(ctx, coords, color, width, baseA);
         }
       };
 
-      const drawHeroWithInnerTrace = (color: string, coords: number[], width: number, alphaMul: number) => {
-        drawMarkerHero(color, coords, width, alphaMul);
+      const drawHeroWithInnerTrace = (
+        color: string,
+        coords: number[],
+        width: number,
+        alphaMul: number
+      ) => {
+        drawMarkerHero(color, coords, width, alphaMul, true);
         if (innerTraceWeight > 0.01) {
           const isDarkInk = DARK_INK_COLORS.has(color);
-          const traceAlpha = masterAlpha * brushWeight * innerTraceWeight * 0.32;
-          if (isDarkInk && chalkBoost > 0.02) {
-            if (inkOnLightWeight > 0.02) {
+          const traceAlpha = masterAlpha * brushWeight * innerTraceWeight * 0.28;
+          if (!isDarkInk || inkOnLightWeight > 0.02) {
+            const effMul = isDarkInk && chalkBoost > 0.02 ? inkOnLightWeight : 1;
+            runWithWatercolorBlend((blendScale) => {
               this.flushBatchedPolylines(
                 ctx,
                 coords,
                 color,
-                width * 0.42,
-                traceAlpha * inkOnLightWeight,
-                'butt',
-                'bevel',
+                width * 0.44,
+                traceAlpha * effMul * blendScale,
+                'round',
+                'round',
                 -0.55,
                 0.45
               );
-            }
+            });
+          }
+          if (isDarkInk && chalkBoost > 0.02) {
             this.flushBatchedPolylines(
               ctx,
               coords,
               '#FAF7F0',
-              width * 0.42,
+              width * 0.44,
               traceAlpha * chalkBoost,
-              'butt',
-              'bevel',
-              -0.55,
-              0.45
-            );
-          } else {
-            this.flushBatchedPolylines(
-              ctx,
-              coords,
-              color,
-              width * 0.42,
-              traceAlpha,
-              'butt',
-              'bevel',
+              'round',
+              'round',
               -0.55,
               0.45
             );
@@ -1857,14 +2303,40 @@ export class TriangleFractalEngine {
         }
       };
 
-      renderSimpleGroup('markerFine|', (color, coords) => drawMarkerSimple(color, coords, fineW, 0.72));
-      renderSimpleGroup('markerThin|', (color, coords) => drawMarkerSimple(color, coords, thinW, 0.72));
-      renderHeroGroup('markerBold|', (color, coords) => drawHeroWithInnerTrace(color, coords, boldW, 0.74));
-      renderHeroGroup('markerHeavy|', (color, coords) => drawHeroWithInnerTrace(color, coords, heavyW, 0.78));
-      renderHeroGroup('markerMonumental|', (color, coords) => drawHeroWithInnerTrace(color, coords, monumentalW, 0.84));
+      // Varying pigment load: Soft (glaze / lighter hand pressure) vs Rich (full saturated brush)
+      renderSimpleGroup('markerFineSoft|', (color, coords) =>
+        drawMarkerSimple(color, coords, fineW * 0.9, 0.58)
+      );
+      renderSimpleGroup('markerFineRich|', (color, coords) =>
+        drawMarkerSimple(color, coords, fineW * 1.08, 0.78)
+      );
+      renderSimpleGroup('markerThinSoft|', (color, coords) =>
+        drawMarkerSimple(color, coords, thinW * 0.9, 0.58)
+      );
+      renderSimpleGroup('markerThinRich|', (color, coords) =>
+        drawMarkerSimple(color, coords, thinW * 1.08, 0.78)
+      );
+      renderHeroGroup('markerBoldSoft|', (color, coords) =>
+        drawHeroWithInnerTrace(color, coords, boldW * 0.88, 0.62)
+      );
+      renderHeroGroup('markerBoldRich|', (color, coords) =>
+        drawHeroWithInnerTrace(color, coords, boldW * 1.08, 0.82)
+      );
+      renderHeroGroup('markerHeavySoft|', (color, coords) =>
+        drawHeroWithInnerTrace(color, coords, heavyW * 0.88, 0.65)
+      );
+      renderHeroGroup('markerHeavyRich|', (color, coords) =>
+        drawHeroWithInnerTrace(color, coords, heavyW * 1.08, 0.85)
+      );
+      renderHeroGroup('markerMonumentalSoft|', (color, coords) =>
+        drawHeroWithInnerTrace(color, coords, monumentalW * 0.9, 0.7)
+      );
+      renderHeroGroup('markerMonumentalRich|', (color, coords) =>
+        drawHeroWithInnerTrace(color, coords, monumentalW * 1.08, 0.88)
+      );
       renderSimpleGroup('sketch|', (color, coords) => drawMarkerSimple(color, coords, sketchW, 0.44));
 
-      // Crisp chalk-white & rice-paper fibrous thread overlays (Photos 2, 11, 13)
+      // Crisp chalk-white & rice-paper fibrous thread overlays (opaque source-over)
       const chalkThreadW = Math.max(0.75, baseStrokePx * 0.56);
       renderSimpleGroup('chalkThread|', (color, coords) => {
         if (inkOnLightWeight > 0.15) {
@@ -1888,8 +2360,129 @@ export class TriangleFractalEngine {
       });
     }
 
-    // 3d) Detached hand-drawn mini-triangle flocks (smooth dark<->chalk crossfade!)
+    // 3d) Flowing mosaic triangle streams (undertone wash -> ghost echoes -> core mosaic/net -> fused dots)
+    //     + loose detached hand-drawn flocks
     if (flockWeight > 0.01) {
+      const traceTriangleBatch = (tris: number[]) => {
+        ctx.beginPath();
+        for (let i = 0; i < tris.length; i += 6) {
+          ctx.moveTo(tris[i], tris[i + 1]);
+          ctx.lineTo(tris[i + 2], tris[i + 3]);
+          ctx.lineTo(tris[i + 4], tris[i + 5]);
+          ctx.closePath();
+        }
+      };
+
+      // 3d-i) Soft translucent watercolor undertone flowing beneath mosaic triangle rivers
+      const washAtten = 1 - atmosphere.darkness * 0.45;
+      if (washAtten > 0.08) {
+        const outerWashW = Math.max(8, cellPx * 0.34);
+        const innerWashW = Math.max(4, cellPx * 0.16);
+        runWithWatercolorBlend((blendScale) => {
+          for (const [washColor, tris] of this.streamWashBatchMap.entries()) {
+            if (tris.length === 0) continue;
+            ctx.strokeStyle = washColor;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            traceTriangleBatch(tris);
+            ctx.lineWidth = outerWashW;
+            ctx.globalAlpha = masterAlpha * flockWeight * washAtten * 0.44 * blendScale;
+            ctx.stroke();
+            ctx.lineWidth = innerWashW;
+            ctx.globalAlpha = masterAlpha * flockWeight * washAtten * 0.62 * blendScale;
+            ctx.stroke();
+          }
+        });
+      }
+
+      // 3d-ii) Faint drifting ghost-echo triangles along the outer banks of the stream
+      const ghostW = Math.max(0.55, cellPx * 0.0082);
+      for (const [color, tris] of this.streamGhostBatchMap.entries()) {
+        if (tris.length === 0) continue;
+        const isDark = DARK_INK_COLORS.has(color);
+        const baseGhostA = masterAlpha * flockWeight * 0.3;
+        ctx.lineWidth = ghostW;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        traceTriangleBatch(tris);
+
+        if (!isDark || inkOnLightWeight > 0.02) {
+          const effMul = isDark && chalkBoost > 0.02 ? inkOnLightWeight : 1;
+          runWithWatercolorBlend((blendScale) => {
+            ctx.globalAlpha = baseGhostA * effMul * blendScale;
+            ctx.strokeStyle = color;
+            ctx.stroke();
+          });
+        }
+        if (isDark && chalkBoost > 0.02) {
+          ctx.globalAlpha = baseGhostA * chalkBoost * 0.92;
+          ctx.strokeStyle = '#EFEAE0';
+          ctx.stroke();
+        }
+      }
+
+      // 3d-iii) Core flowing mosaic triangles & seamlessly fused fineliner ink nets
+      const streamW = Math.max(0.75, cellPx * 0.0112);
+      for (const [color, tris] of this.streamCoreBatchMap.entries()) {
+        if (tris.length === 0) continue;
+        const isDark = DARK_INK_COLORS.has(color);
+        const baseCoreA = masterAlpha * flockWeight * 0.84;
+        ctx.lineWidth = streamW;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        traceTriangleBatch(tris);
+
+        if (!isDark || inkOnLightWeight > 0.02) {
+          const effMul = isDark && chalkBoost > 0.02 ? inkOnLightWeight : 1;
+          runWithWatercolorBlend((blendScale) => {
+            ctx.globalAlpha = baseCoreA * effMul * blendScale;
+            ctx.strokeStyle = color;
+            ctx.stroke();
+          });
+        }
+        if (isDark && chalkBoost > 0.02) {
+          ctx.globalAlpha = baseCoreA * chalkBoost * 0.92;
+          ctx.strokeStyle = '#EFEAE0';
+          ctx.stroke();
+        }
+      }
+
+      // 3d-iv) Crisp fineliner ink pooling dots at fused net vertices
+      const baseDotR = Math.max(1.05, cellPx * 0.0135);
+      for (const [color, dots] of this.streamDotBatchMap.entries()) {
+        if (dots.length === 0) continue;
+        const isDark = DARK_INK_COLORS.has(color);
+        const baseDotA = masterAlpha * flockWeight * 0.88;
+
+        const traceDotBatch = () => {
+          ctx.beginPath();
+          for (let i = 0; i < dots.length; i += 3) {
+            const x = dots[i];
+            const y = dots[i + 1];
+            const r = baseDotR * (0.72 + dots[i + 2] * 0.38);
+            ctx.moveTo(x + r, y);
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+          }
+        };
+
+        if (!isDark || inkOnLightWeight > 0.02) {
+          const effMul = isDark && chalkBoost > 0.02 ? inkOnLightWeight : 1;
+          runWithWatercolorBlend((blendScale) => {
+            ctx.globalAlpha = baseDotA * effMul * blendScale;
+            ctx.fillStyle = color;
+            traceDotBatch();
+            ctx.fill();
+          });
+        }
+        if (isDark && chalkBoost > 0.02) {
+          ctx.globalAlpha = baseDotA * chalkBoost * 0.92;
+          ctx.fillStyle = '#EFEAE0';
+          traceDotBatch();
+          ctx.fill();
+        }
+      }
+
+      // 3d-v) Loose detached hand-drawn mini-triangle flocks (smooth dark<->chalk crossfade!)
       const flockW = Math.max(0.7, cellPx * 0.011);
       for (const [flockKey, tris] of this.flockBatchMap.entries()) {
         if (tris.length === 0) continue;
@@ -1899,14 +2492,9 @@ export class TriangleFractalEngine {
         const isDarkFlock = DARK_INK_COLORS.has(color);
 
         ctx.lineWidth = isBoldFlock ? flockW * 2.05 : flockW;
-        ctx.lineJoin = isBoldFlock ? 'miter' : 'bevel';
-        ctx.beginPath();
-        for (let i = 0; i < tris.length; i += 6) {
-          ctx.moveTo(tris[i], tris[i + 1]);
-          ctx.lineTo(tris[i + 2], tris[i + 3]);
-          ctx.lineTo(tris[i + 4], tris[i + 5]);
-          ctx.closePath();
-        }
+        ctx.lineCap = 'round';
+        ctx.lineJoin = isBoldFlock ? 'miter' : 'round';
+        traceTriangleBatch(tris);
 
         const baseFlockA = masterAlpha * flockWeight * (isBoldFlock ? 0.86 : 0.74);
         if (isDarkFlock && chalkBoost > 0.02) {
@@ -1934,7 +2522,7 @@ export class TriangleFractalEngine {
       });
     }
 
-    // 3f) Brushed metallic silver paint ribbons
+    // 3f) Brushed metallic silver paint ribbons (painted -> rounded brush ends)
     if (cutPaperWeight > 0.01) {
       const silverW = Math.max(2.2, baseStrokePx * 2.15);
       renderHeroGroup('silver|', (color, coords) => {
@@ -1944,8 +2532,8 @@ export class TriangleFractalEngine {
           '#4B5057',
           silverW + 1.1,
           masterAlpha * cutPaperWeight * 0.3,
-          'butt',
-          'miter',
+          'round',
+          'round',
           0.8,
           1.1
         );
@@ -1955,8 +2543,8 @@ export class TriangleFractalEngine {
           color,
           silverW,
           masterAlpha * cutPaperWeight * 0.9,
-          'butt',
-          'miter'
+          'round',
+          'round'
         );
         this.flushBatchedPolylines(
           ctx,
@@ -1964,8 +2552,8 @@ export class TriangleFractalEngine {
           '#F3F6FA',
           silverW * 0.34,
           masterAlpha * cutPaperWeight * 0.52,
-          'butt',
-          'miter',
+          'round',
+          'round',
           -silverW * 0.16,
           -silverW * 0.16
         );
