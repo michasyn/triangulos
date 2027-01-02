@@ -110,6 +110,54 @@ export interface PointerInput {
   isTouch: boolean;
 }
 
+export interface GlowingTriangleEvent {
+  id: number;
+  level: number;
+  hx: number;
+  hy: number;
+  halfIdx: 0 | 1;
+  biomeId: string;
+  screenX: number;
+  screenY: number;
+  normX: number;
+  normY: number;
+  timestamp: number;
+}
+
+interface LightRaySpec {
+  angle: number;
+  lengthMul: number;
+  widthMul: number;
+  speed: number;
+  phase: number;
+}
+
+interface ActiveGlowingTriangle {
+  id: number;
+  level: number;
+  hx: number;
+  hy: number;
+  halfIdx: 0 | 1;
+  biomeId: string;
+  state: 'active' | 'burst';
+  age: number;
+  duration: number;
+  burstAge: number;
+  burstDuration: number;
+  rays: LightRaySpec[];
+  visible: boolean;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cx: number;
+  cy: number;
+  radiusPx: number;
+  stratumAlpha: number;
+}
+
 const DARK_INK_COLORS = new Set([
   '#252227',
   '#4A4652',
@@ -188,6 +236,11 @@ export class TriangleFractalEngine {
   // Elastic spring-damper physics
   private physics = new MeshPhysics();
   private pulses: PulseWave[] = [];
+
+  // Poetic luminous triangles emerging with crisp white rays
+  private activeLight: ActiveGlowingTriangle | null = null;
+  private nextLightCooldown = 5.5 + Math.random() * 2.5;
+  private lightIdCounter = 1;
 
   // Pre-baked offscreen analog paper & watercolor stamps
   private paperTile: HTMLCanvasElement | null = null;
@@ -275,6 +328,8 @@ export class TriangleFractalEngine {
     this.cellCache.clear();
     this.physics.clear();
     this.pulses = [];
+    this.activeLight = null;
+    this.nextLightCooldown = 5.5 + Math.random() * 2.5;
   }
 
   public randomize(newSeed: number): void {
@@ -313,6 +368,7 @@ export class TriangleFractalEngine {
       if (this.timeSinceInteraction < 2.1) return false;
     }
     if (this.pulses.length > 0) return false;
+    if (this.activeLight !== null) return false;
     if (!this.physics.isIdle()) return false;
     if (pointer.active && Math.hypot(pointer.vx, pointer.vy) > 4) return false;
     return true;
@@ -1302,6 +1358,341 @@ export class TriangleFractalEngine {
     }
 
     this.physics.step(safeDt, this.reducedMotion);
+    this.updateGlowingTriangle(safeDt);
+  }
+
+  /**
+   * Returns true if the given screen coordinate lies over (or within a forgiving touch margin of)
+   * the currently glowing interactive triangle.
+   */
+  public isPointOverGlowingTriangle(screenX: number, screenY: number): boolean {
+    const light = this.activeLight;
+    if (!light || light.state !== 'active' || !light.visible) return false;
+    if (light.age < 0.14 || light.age > light.duration - 0.12) return false;
+
+    const { x0, y0, x1, y1, x2, y2 } = light;
+    // Exact barycentric point-in-triangle test
+    const d1 = (screenX - x1) * (y0 - y1) - (x0 - x1) * (screenY - y1);
+    const d2 = (screenX - x2) * (y1 - y2) - (x1 - x2) * (screenY - y2);
+    const d3 = (screenX - x0) * (y2 - y0) - (x2 - x0) * (screenY - y0);
+    const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+    const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+    if (!(hasNeg && hasPos)) return true;
+
+    // Forgiving edge margin (18px) so rotating or slender triangles tap effortlessly on touch & desktop
+    const marginSq = 18 * 18;
+    const distToSegSq = (ax: number, ay: number, bx: number, by: number): number => {
+      const abx = bx - ax;
+      const aby = by - ay;
+      const lenSq = abx * abx + aby * aby;
+      if (lenSq < 1e-4) {
+        const dx = screenX - ax;
+        const dy = screenY - ay;
+        return dx * dx + dy * dy;
+      }
+      const t = Math.max(0, Math.min(1, ((screenX - ax) * abx + (screenY - ay) * aby) / lenSq));
+      const px = ax + abx * t;
+      const py = ay + aby * t;
+      const dx = screenX - px;
+      const dy = screenY - py;
+      return dx * dx + dy * dy;
+    };
+
+    return (
+      distToSegSq(x0, y0, x1, y1) <= marginSq ||
+      distToSegSq(x1, y1, x2, y2) <= marginSq ||
+      distToSegSq(x2, y2, x0, y0) <= marginSq
+    );
+  }
+
+  /**
+   * Checks if a tap/click hits the currently glowing triangle.
+   * If hit, triggers the radiant light burst + elastic mesh pulse and returns the structured
+   * event payload for the prepared action hook.
+   */
+  public tryActivateGlowingTriangle(screenX: number, screenY: number): GlowingTriangleEvent | null {
+    if (!this.isPointOverGlowingTriangle(screenX, screenY)) return null;
+    const light = this.activeLight!;
+    light.state = 'burst';
+    light.burstAge = 0;
+
+    this.triggerPulse(light.cx, light.cy, 1.45);
+
+    return {
+      id: light.id,
+      level: light.level,
+      hx: light.hx,
+      hy: light.hy,
+      halfIdx: light.halfIdx,
+      biomeId: light.biomeId,
+      screenX: light.cx,
+      screenY: light.cy,
+      normX: Math.max(0, Math.min(1, light.cx / Math.max(1, this.width))),
+      normY: Math.max(0, Math.min(1, light.cy / Math.max(1, this.height))),
+      timestamp: Date.now(),
+    };
+  }
+
+  private updateGlowingTriangle(dt: number): void {
+    if (this.activeLight) {
+      const light = this.activeLight;
+      if (light.state === 'active') {
+        light.age += dt;
+        this.projectGlowingTriangle(light);
+        if (light.age >= light.duration || (!light.visible && light.age > 0.65)) {
+          this.activeLight = null;
+          this.nextLightCooldown = 10 + Math.random() * 8;
+        }
+      } else {
+        light.burstAge += dt;
+        this.projectGlowingTriangle(light);
+        if (light.burstAge >= light.burstDuration) {
+          this.activeLight = null;
+          this.nextLightCooldown = 10 + Math.random() * 8;
+        }
+      }
+      return;
+    }
+
+    this.nextLightCooldown -= dt;
+    if (this.nextLightCooldown <= 0) {
+      const spawned = this.spawnGlowingTriangle();
+      if (!spawned) {
+        this.nextLightCooldown = 1.2;
+      }
+    }
+  }
+
+  private projectCellTriangle(
+    level: number,
+    hx: number,
+    hy: number,
+    halfIdx: 0 | 1
+  ): {
+    visible: boolean;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    cx: number;
+    cy: number;
+    radiusPx: number;
+    areaPx: number;
+    stratumAlpha: number;
+    biomeId: string;
+  } | null {
+    const offset = level - this.baseLevel;
+    if (offset < -1 || offset > 3) return null;
+
+    const relDepth = offset - this.fracZoom;
+    const stratumAlpha = this.getStratumAlpha(relDepth);
+    if (stratumAlpha < 0.04) return null;
+
+    const factor = Math.pow(SCALE_STEP, offset);
+    const proj = this.getStratumProjection(offset, relDepth);
+    const { cellPx, cosA, sinA, originX, originY } = proj;
+    const camLX = this.camX * factor;
+    const camLY = this.camY * factor;
+    const origin = this.getOrigin(level);
+    const gx = hx - origin.ox;
+    const gy = hy - origin.oy;
+
+    const projectCorner = (cgx: number, cgy: number): [number, number] => {
+      const chx = cgx + origin.ox;
+      const chy = cgy + origin.oy;
+      const base = this.computeVertexWorld(chx, chy, level, cgx, cgy);
+      const spring = this.physics.getDisplacement(level, chx, chy);
+      const wx = base.wx + (spring ? spring.dx : 0);
+      const wy = base.wy + (spring ? spring.dy : 0);
+      const lx = (wx - camLX) * cellPx;
+      const ly = (wy - camLY) * cellPx;
+      return [originX + lx * cosA - ly * sinA, originY + lx * sinA + ly * cosA];
+    };
+
+    const [ax, ay] = projectCorner(gx, gy);
+    const [bx, by] = projectCorner(gx + 1, gy);
+    const [cxPt, cyPt] = projectCorner(gx, gy + 1);
+    const [dxPt, dyPt] = projectCorner(gx + 1, gy + 1);
+
+    const cell = this.getCellData(level, hx, hy);
+    let x0: number, y0: number, x1: number, y1: number, x2: number, y2: number;
+    if (cell.flip) {
+      if (halfIdx === 0) {
+        x0 = ax; y0 = ay; x1 = bx; y1 = by; x2 = dxPt; y2 = dyPt;
+      } else {
+        x0 = ax; y0 = ay; x1 = dxPt; y1 = dyPt; x2 = cxPt; y2 = cyPt;
+      }
+    } else if (halfIdx === 0) {
+      x0 = ax; y0 = ay; x1 = bx; y1 = by; x2 = cxPt; y2 = cyPt;
+    } else {
+      x0 = bx; y0 = by; x1 = dxPt; y1 = dyPt; x2 = cxPt; y2 = cyPt;
+    }
+
+    const cx = (x0 + x1 + x2) / 3;
+    const cy = (y0 + y1 + y2) / 3;
+    const r0 = Math.hypot(x0 - cx, y0 - cy);
+    const r1 = Math.hypot(x1 - cx, y1 - cy);
+    const r2 = Math.hypot(x2 - cx, y2 - cy);
+    const radiusPx = (r0 + r1 + r2) / 3;
+    const areaPx = Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) * 0.5;
+
+    const margin = Math.max(90, radiusPx * 3.2);
+    const visible =
+      cx > -margin &&
+      cx < this.width + margin &&
+      cy > -margin &&
+      cy < this.height + margin;
+
+    return {
+      visible,
+      x0,
+      y0,
+      x1,
+      y1,
+      x2,
+      y2,
+      cx,
+      cy,
+      radiusPx,
+      areaPx,
+      stratumAlpha,
+      biomeId: cell.biome.id,
+    };
+  }
+
+  private projectGlowingTriangle(light: ActiveGlowingTriangle): void {
+    const projected = this.projectCellTriangle(light.level, light.hx, light.hy, light.halfIdx);
+    if (!projected) {
+      light.visible = false;
+      return;
+    }
+    light.visible = projected.visible;
+    light.x0 = projected.x0;
+    light.y0 = projected.y0;
+    light.x1 = projected.x1;
+    light.y1 = projected.y1;
+    light.x2 = projected.x2;
+    light.y2 = projected.y2;
+    light.cx = projected.cx;
+    light.cy = projected.cy;
+    light.radiusPx = projected.radiusPx;
+    light.stratumAlpha = projected.stratumAlpha;
+    light.biomeId = projected.biomeId;
+  }
+
+  private spawnGlowingTriangle(): boolean {
+    // Select the visually clearest active midground stratum (comfortable size & strong opacity)
+    const preferredOffset = this.fracZoom > 0.52 ? 1 : 0;
+    const relDepth = preferredOffset - this.fracZoom;
+    const level = this.baseLevel + preferredOffset;
+    const factor = Math.pow(SCALE_STEP, preferredOffset);
+    const proj = this.getStratumProjection(preferredOffset, relDepth);
+    const { cellPx, cosA, sinA, originX, originY } = proj;
+    if (cellPx < 48) return false;
+
+    const camLX = this.camX * factor;
+    const camLY = this.camY * factor;
+    const origin = this.getOrigin(level);
+    const skew = (level & 1) === 0 ? 0.5 : -0.5;
+    const invCell = 1 / cellPx;
+
+    const minX = this.width * 0.16;
+    const maxX = this.width * 0.84;
+    const minY = this.height * 0.15;
+    const maxY = this.height * 0.74; // Keep clear of bottom gallery controls
+
+    let best: {
+      hx: number;
+      hy: number;
+      halfIdx: 0 | 1;
+      score: number;
+      proj: NonNullable<ReturnType<TriangleFractalEngine['projectCellTriangle']>>;
+    } | null = null;
+
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const targetSx = minX + Math.random() * (maxX - minX);
+      const targetSy = minY + Math.random() * (maxY - minY);
+      const relX = targetSx - originX;
+      const relY = targetSy - originY;
+      const wx = camLX + (relX * cosA + relY * sinA) * invCell;
+      const wy = camLY + (-relX * sinA + relY * cosA) * invCell;
+
+      const gy = Math.floor(wy / ROW_SCALE);
+      const gx = Math.floor(wx - gy * skew);
+      const hx = gx + origin.ox;
+      const hy = gy + origin.oy;
+
+      for (const halfIdx of [0, 1] as const) {
+        const candidate = this.projectCellTriangle(level, hx, hy, halfIdx);
+        if (!candidate || !candidate.visible) continue;
+        if (
+          candidate.cx < minX ||
+          candidate.cx > maxX ||
+          candidate.cy < minY ||
+          candidate.cy > maxY
+        ) {
+          continue;
+        }
+        if (candidate.radiusPx < 28 || candidate.radiusPx > 185) continue;
+
+        // Quality score prefers well-proportioned, clearly tappable triangles
+        const equilateralArea = 1.299 * candidate.radiusPx * candidate.radiusPx;
+        const proportion = Math.min(1, candidate.areaPx / Math.max(1, equilateralArea));
+        if (proportion < 0.36) continue;
+
+        const sizeScore = 1 - Math.min(1, Math.abs(candidate.radiusPx - 78) / 110);
+        const score = proportion * 0.55 + sizeScore * 0.35 + Math.random() * 0.35;
+        if (!best || score > best.score) {
+          best = { hx, hy, halfIdx, score, proj: candidate };
+        }
+      }
+    }
+
+    if (!best) return false;
+
+    const rayCount = 9;
+    const baseAngle = Math.random() * Math.PI * 2;
+    const rays: LightRaySpec[] = [];
+    for (let i = 0; i < rayCount; i++) {
+      const jitter = (Math.random() - 0.5) * ((Math.PI * 2) / rayCount) * 0.55;
+      rays.push({
+        angle: baseAngle + (i / rayCount) * Math.PI * 2 + jitter,
+        lengthMul: 2.3 + Math.random() * 1.75,
+        widthMul: 0.045 + Math.random() * 0.042,
+        speed: 0.45 + Math.random() * 0.65,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+
+    this.activeLight = {
+      id: this.lightIdCounter++,
+      level,
+      hx: best.hx,
+      hy: best.hy,
+      halfIdx: best.halfIdx,
+      biomeId: best.proj.biomeId,
+      state: 'active',
+      age: 0,
+      duration: 7.4 + Math.random() * 1.6, // ~7.4–9.0s (~8s poetic window)
+      burstAge: 0,
+      burstDuration: 1.05,
+      rays,
+      visible: best.proj.visible,
+      x0: best.proj.x0,
+      y0: best.proj.y0,
+      x1: best.proj.x1,
+      y1: best.proj.y1,
+      x2: best.proj.x2,
+      y2: best.proj.y2,
+      cx: best.proj.cx,
+      cy: best.proj.cy,
+      radiusPx: best.proj.radiusPx,
+      stratumAlpha: best.proj.stratumAlpha,
+    };
+
+    return true;
   }
 
   private applyPointerForces(dt: number, pointer: PointerInput): void {
@@ -1506,6 +1897,11 @@ export class TriangleFractalEngine {
       ctx.restore();
     }
 
+    // 3b) Poetic pure-white glowing triangle with crisp emerging light rays
+    if (this.activeLight && this.activeLight.visible) {
+      this.renderGlowingTriangle(ctx, this.activeLight, atmosphere);
+    }
+
     // 4) Soft atmospheric corner shading
     const vig = ctx.createRadialGradient(
       cx,
@@ -1531,6 +1927,179 @@ export class TriangleFractalEngine {
       })`;
       ctx.fillRect(0, 0, w, h);
     }
+  }
+
+  /**
+   * Renders a pure radiant white luminous triangle with crisp emerging volumetric light rays.
+   * Engineered for unmistakable clarity on both bright archival paper and dark contrast rooms.
+   */
+  private renderGlowingTriangle(
+    ctx: CanvasRenderingContext2D,
+    light: ActiveGlowingTriangle,
+    atmosphere: BackgroundAtmosphere
+  ): void {
+    const isBurst = light.state === 'burst';
+    const burstT = isBurst ? Math.min(1, light.burstAge / light.burstDuration) : 0;
+
+    let intensity = 0;
+    if (isBurst) {
+      const flashCurve =
+        burstT < 0.14
+          ? 1 + (burstT / 0.14) * 0.85
+          : (1 - smoothstep(0.14, 1.0, burstT)) * 1.85;
+      intensity = Math.max(0, flashCurve * light.stratumAlpha);
+    } else {
+      const fadeIn = smoothstep(0, 1.45, light.age);
+      const fadeOut = 1 - smoothstep(light.duration - 1.75, light.duration, light.age);
+      const breath = this.reducedMotion ? 1 : 0.9 + 0.1 * Math.sin(light.age * 2.5);
+      intensity = fadeIn * fadeOut * breath * light.stratumAlpha;
+    }
+
+    if (intensity < 0.01) return;
+
+    const { x0, y0, x1, y1, x2, y2, cx, cy, radiusPx } = light;
+    const r = Math.max(24, radiusPx);
+    const clampedInt = Math.min(1, intensity);
+    const lightGroundWeight = 1 - smoothstep(0.2, 0.56, atmosphere.darkness);
+
+    ctx.save();
+
+    // 1) Whisper-subtle optical aperture contrast on bright paper so pure white light blazes clearly
+    if (lightGroundWeight > 0.02) {
+      const contrastR = r * (isBurst ? 3.1 : 2.55);
+      const contrastGrad = ctx.createRadialGradient(cx, cy, r * 0.42, cx, cy, contrastR);
+      const contrastStrength = lightGroundWeight * clampedInt * (isBurst ? 0.2 : 0.16);
+      contrastGrad.addColorStop(0, `rgba(38, 46, 66, ${contrastStrength})`);
+      contrastGrad.addColorStop(0.45, `rgba(48, 56, 76, ${contrastStrength * 0.42})`);
+      contrastGrad.addColorStop(1, 'rgba(48, 56, 76, 0)');
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = contrastGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, contrastR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2) Crisp pure-white volumetric light rays emerging from the triangle
+    ctx.globalCompositeOperation = 'screen';
+    const animTime = light.age + (isBurst ? light.burstAge * 2.2 : 0);
+    const burstReach = isBurst ? 1 + smoothstep(0, 0.65, burstT) * 1.25 : 1;
+    const rayAlphaScale = Math.min(1, intensity * (isBurst ? 0.98 : 0.92));
+
+    for (let i = 0; i < light.rays.length; i++) {
+      const ray = light.rays[i];
+      const sway = this.reducedMotion ? 0 : Math.sin(animTime * ray.speed + ray.phase) * 0.032;
+      const shimmer = this.reducedMotion
+        ? 1
+        : 0.88 + 0.12 * Math.sin(animTime * (1.7 + ray.speed * 3.1) + ray.phase);
+      const ang = ray.angle + sway;
+      const len = Math.max(76, r * ray.lengthMul * shimmer * burstReach);
+      const endX = cx + Math.cos(ang) * len;
+      const endY = cy + Math.sin(ang) * len;
+
+      const beamGrad = ctx.createLinearGradient(cx, cy, endX, endY);
+      beamGrad.addColorStop(0, `rgba(255, 255, 255, ${0.95 * rayAlphaScale})`);
+      beamGrad.addColorStop(0.36, `rgba(255, 255, 255, ${0.46 * rayAlphaScale})`);
+      beamGrad.addColorStop(0.75, `rgba(255, 255, 255, ${0.12 * rayAlphaScale})`);
+      beamGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+      // Crisp tapering volumetric beam wedge
+      const halfSpread = ray.widthMul * (isBurst ? 1.18 : 1);
+      const startSpread = Math.max(2.5, r * 0.16);
+      const perpX = -Math.sin(ang);
+      const perpY = Math.cos(ang);
+      const tipHalfW = len * Math.tan(halfSpread);
+
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(cx + perpX * startSpread, cy + perpY * startSpread);
+      ctx.lineTo(endX + perpX * tipHalfW, endY + perpY * tipHalfW);
+      ctx.lineTo(endX - perpX * tipHalfW, endY - perpY * tipHalfW);
+      ctx.lineTo(cx - perpX * startSpread, cy - perpY * startSpread);
+      ctx.closePath();
+      ctx.fill();
+
+      // Razor-clear pure-white central light shaft inside each ray
+      const coreGrad = ctx.createLinearGradient(cx, cy, endX, endY);
+      coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, rayAlphaScale * 1.05)})`);
+      coreGrad.addColorStop(0.55, `rgba(255, 255, 255, ${0.42 * rayAlphaScale})`);
+      coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+      ctx.strokeStyle = coreGrad;
+      ctx.lineWidth = Math.max(1.25, r * 0.032) * (isBurst ? 1.35 : 1);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+    }
+
+    // 3) Luminous central white bloom brightening surrounding painted lines
+    const bloomR = r * (isBurst ? 2.4 + burstT * 1.3 : 1.78);
+    const bloomGrad = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, bloomR);
+    bloomGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, intensity * 0.96)})`);
+    bloomGrad.addColorStop(0.38, `rgba(255, 255, 255, ${Math.min(1, intensity * 0.56)})`);
+    bloomGrad.addColorStop(0.74, `rgba(255, 255, 255, ${Math.min(1, intensity * 0.16)})`);
+    bloomGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = bloomGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, bloomR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4) Exact pure-white radiant fill & crisp illuminated border of the triangle itself
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = Math.min(1, intensity * (isBurst ? 1.0 : 0.94));
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = Math.max(2.0, r * 0.052) * (isBurst ? 1.4 : 1);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Crisp 4-point white star glints at the triangle's 3 vertices
+    const glintLen = Math.max(8, r * 0.24) * (isBurst ? 1.55 : 1);
+    const verts: [number, number][] = [
+      [x0, y0],
+      [x1, y1],
+      [x2, y2],
+    ];
+    ctx.globalCompositeOperation = 'screen';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = Math.max(1.1, r * 0.024);
+    ctx.globalAlpha = Math.min(1, intensity * 0.92);
+    ctx.beginPath();
+    for (let v = 0; v < 3; v++) {
+      const [vx, vy] = verts[v];
+      ctx.moveTo(vx - glintLen, vy);
+      ctx.lineTo(vx + glintLen, vy);
+      ctx.moveTo(vx, vy - glintLen);
+      ctx.lineTo(vx, vy + glintLen);
+    }
+    ctx.stroke();
+
+    // 5) Tap burst: crisp expanding pure-white light ring
+    if (isBurst) {
+      const ringR = r * (0.75 + smoothstep(0, 1, burstT) * 3.5);
+      const ringAlpha = (1 - burstT) * (1 - burstT) * light.stratumAlpha;
+      if (ringAlpha > 0.01) {
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = Math.min(1, ringAlpha * 0.95);
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = Math.max(1.6, (1 - burstT) * 4.2);
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
   }
 
   /**

@@ -322,6 +322,27 @@ export class TriangulosSoundEngine {
   }
 
   /**
+   * Shimmering harmonic double-chime played when tapping an illuminated light triangle.
+   */
+  public playGlowingTriangleChime(normalizedX: number): void {
+    if (!this.isAudibleNow() || this.chimeBuffers.length === 0) return;
+
+    const nowMs = performance.now();
+    this.lastTapChimeTimeMs = nowMs;
+    this.lastChimeTimeMs = nowMs;
+    this.hoverDistAccum = 0;
+
+    const leftSpread = Math.max(0, Math.min(1, normalizedX - 0.14));
+    const rightSpread = Math.max(0, Math.min(1, normalizedX + 0.14));
+    this.triggerChimeVoice(leftSpread, 0.64);
+    window.setTimeout(() => {
+      if (this.isAudibleNow() && this.chimeBuffers.length > 0) {
+        this.triggerChimeVoice(rightSpread, 0.48);
+      }
+    }, 95);
+  }
+
+  /**
    * Musically paced chimes as pointer or finger glides over and distorts triangles.
    */
   public notifyTriangleTouchMove(

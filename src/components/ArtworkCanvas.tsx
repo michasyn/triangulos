@@ -1,5 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { PointerInput, TriangleFractalEngine } from '../art/fractalEngine';
+import {
+  GlowingTriangleEvent,
+  PointerInput,
+  TriangleFractalEngine,
+} from '../art/fractalEngine';
 import { TriangulosSoundEngine } from '../art/soundEngine';
 
 export interface ArtworkCanvasHandle {
@@ -14,6 +18,7 @@ interface ArtworkCanvasProps {
   soundEngine: TriangulosSoundEngine;
   onFirstInteraction: () => void;
   onDarkBackgroundChange: (isDark: boolean) => void;
+  onGlowingTriangleActivate?: (event: GlowingTriangleEvent) => void;
 }
 
 interface ActiveTouch {
@@ -23,13 +28,21 @@ interface ActiveTouch {
 
 export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>(
   function ArtworkCanvas(
-    { autopilot, soundEngine, onFirstInteraction, onDarkBackgroundChange },
+    {
+      autopilot,
+      soundEngine,
+      onFirstInteraction,
+      onDarkBackgroundChange,
+      onGlowingTriangleActivate,
+    },
     ref
   ) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const engineRef = useRef<TriangleFractalEngine | null>(null);
     const soundRef = useRef<TriangulosSoundEngine>(soundEngine);
     soundRef.current = soundEngine;
+    const onGlowingTriangleActivateRef = useRef(onGlowingTriangleActivate);
+    onGlowingTriangleActivateRef.current = onGlowingTriangleActivate;
     const wakeLoopRef = useRef<(() => void) | null>(null);
     const interactedRef = useRef(false);
 
@@ -384,6 +397,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             hasHoverPos = false;
           } else {
             updatePointerVelocity(x, y, false);
+            canvas.style.cursor = engine.isPointOverGlowingTriangle(x, y) ? 'pointer' : '';
             // Cursor gliding over triangles: distort mesh & trigger musically paced chimes (ta01–ta16)
             const stepDist = hasHoverPos ? Math.hypot(x - lastHoverX, y - lastHoverY) : 0;
             lastHoverX = x;
@@ -471,8 +485,15 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (e.pointerType === 'mouse') {
           if (isMouseDragging && !isMouseRotating) {
             if (dragMovedDist < 8) {
-              engine.triggerPulse(dragStartX, dragStartY, 1.0);
-              soundRef.current.playTriangleTap(dragStartX / Math.max(1, rect.width));
+              const lightEvent = engine.tryActivateGlowingTriangle(dragStartX, dragStartY);
+              if (lightEvent) {
+                canvas.style.cursor = '';
+                soundRef.current.playGlowingTriangleChime(lightEvent.normX);
+                onGlowingTriangleActivateRef.current?.(lightEvent);
+              } else {
+                engine.triggerPulse(dragStartX, dragStartY, 1.0);
+                soundRef.current.playTriangleTap(dragStartX / Math.max(1, rect.width));
+              }
             } else if (lastPanMoveTime > 0 && now - lastPanMoveTime < 90) {
               const freshness = Math.max(0, 1 - (now - lastPanMoveTime) / 90);
               engine.setPanInertia(panVelX * freshness, panVelY * freshness);
@@ -491,8 +512,14 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           activePointers.delete(e.pointerId);
 
           if (wasSingleTap && e.type === 'pointerup') {
-            engine.triggerPulse(x, y, 1.15);
-            soundRef.current.playTriangleTap(x / Math.max(1, rect.width));
+            const lightEvent = engine.tryActivateGlowingTriangle(x, y);
+            if (lightEvent) {
+              soundRef.current.playGlowingTriangleChime(lightEvent.normX);
+              onGlowingTriangleActivateRef.current?.(lightEvent);
+            } else {
+              engine.triggerPulse(x, y, 1.15);
+              soundRef.current.playTriangleTap(x / Math.max(1, rect.width));
+            }
           }
 
           // Smoothly release pinch-zoom & pan momentum when fingers lift
@@ -543,6 +570,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (e.pointerType === 'mouse' && !isMouseDragging && !isMouseRotating) {
           pointerRef.current.active = false;
           hasHoverPos = false;
+          canvas.style.cursor = '';
           wakeLoop();
         }
       };

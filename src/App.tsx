@@ -3,6 +3,7 @@ import {
   AudioGuidePlayer,
   type AudioGuideStatus,
 } from './art/audioGuidePlayer';
+import type { GlowingTriangleEvent } from './art/fractalEngine';
 import { TriangulosSoundEngine } from './art/soundEngine';
 import { ArtworkCanvas, ArtworkCanvasHandle } from './components/ArtworkCanvas';
 import { GalleryControls } from './components/GalleryControls';
@@ -76,6 +77,12 @@ export default function App() {
   }, []);
 
   const handleFirstInteraction = useCallback(() => {
+    setShowHint(false);
+  }, []);
+
+  // Prepared action hook invoked whenever the visitor taps an illuminated light triangle.
+  // Ready to host the custom action once specified.
+  const handleGlowingTriangleActivate = useCallback((_event: GlowingTriangleEvent) => {
     setShowHint(false);
   }, []);
 
@@ -267,6 +274,7 @@ export default function App() {
         soundEngine={soundEngineRef.current}
         onFirstInteraction={handleFirstInteraction}
         onDarkBackgroundChange={setIsDarkBackground}
+        onGlowingTriangleActivate={handleGlowingTriangleActivate}
       />
       <GalleryControls
         language={language}
