@@ -169,12 +169,15 @@ export class TriangleFractalEngine {
   private viewTiltX = 0;
   private viewTiltY = 0;
 
-  // Smooth inertia targets
+  // Smooth inertia targets & kinetic coasting velocities
   private pendingZoomDelta = 0;
   private zoomFocusX = 0;
   private zoomFocusY = 0;
   private pendingPanX = 0;
   private pendingPanY = 0;
+  private panVelX = 0;
+  private panVelY = 0;
+  private zoomVelocity = 0;
 
   // Per-level integer origins, persistent parallax rotation angles, and deterministic caches
   private levelOrigins = new Map<number, LevelOrigin>();
@@ -263,6 +266,9 @@ export class TriangleFractalEngine {
     this.pendingZoomDelta = 0;
     this.pendingPanX = 0;
     this.pendingPanY = 0;
+    this.panVelX = 0;
+    this.panVelY = 0;
+    this.zoomVelocity = 0;
     this.levelOrigins.clear();
     this.levelParallaxAngle.clear();
     this.vertexCache.clear();
@@ -287,9 +293,11 @@ export class TriangleFractalEngine {
   public isPassiveIdleDrift(pointer: PointerInput): boolean {
     if (this.autopilot) return false;
     if (this.fadeInProgress < 1) return false;
-    if (Math.abs(this.pendingZoomDelta) > 1e-4) return false;
+    if (Math.abs(this.pendingZoomDelta) > 5e-4) return false;
+    if (Math.abs(this.zoomVelocity) > 0.004) return false;
     if (Math.abs(this.pendingRotationDelta) > 1e-4) return false;
     if (Math.abs(this.pendingPanX) > 0.08 || Math.abs(this.pendingPanY) > 0.08) return false;
+    if (Math.abs(this.panVelX) > 1.5 || Math.abs(this.panVelY) > 1.5) return false;
     if (Math.abs(this.panParallaxX) > 0.3 || Math.abs(this.panParallaxY) > 0.3) return false;
     if (
       Math.abs(this.viewTiltX - this.targetTiltX) > 0.006 ||
@@ -320,7 +328,7 @@ export class TriangleFractalEngine {
   }
 
   public isActivelyZooming(): boolean {
-    return Math.abs(this.pendingZoomDelta) > 0.008;
+    return Math.abs(this.pendingZoomDelta) > 0.008 || Math.abs(this.zoomVelocity) > 0.035;
   }
 
   private ensureVertBuffers(count: number, rows: number): void {
@@ -500,6 +508,7 @@ export class TriangleFractalEngine {
 
   public queueZoom(deltaLevels: number, focusScreenX: number, focusScreenY: number): void {
     this.timeSinceInteraction = 0;
+    this.zoomVelocity = 0;
     this.pendingZoomDelta += deltaLevels;
     this.zoomFocusX = focusScreenX;
     this.zoomFocusY = focusScreenY;
@@ -517,7 +526,40 @@ export class TriangleFractalEngine {
 
   public applyImmediateZoom(deltaLevels: number, focusScreenX: number, focusScreenY: number): void {
     this.timeSinceInteraction = 0;
+    this.zoomVelocity = 0;
+    this.pendingZoomDelta = 0;
     this.performZoom(deltaLevels, focusScreenX, focusScreenY);
+  }
+
+  public setPanInertia(vxPxPerSec: number, vyPxPerSec: number): void {
+    if (this.reducedMotion) {
+      this.panVelX = 0;
+      this.panVelY = 0;
+      return;
+    }
+    const maxSpeed = 2400;
+    const speed = Math.hypot(vxPxPerSec, vyPxPerSec);
+    if (speed < 18) return;
+    const scale = speed > maxSpeed ? maxSpeed / speed : 1;
+    this.panVelX = vxPxPerSec * scale;
+    this.panVelY = vyPxPerSec * scale;
+  }
+
+  public setZoomInertia(levelsPerSec: number, focusScreenX: number, focusScreenY: number): void {
+    if (this.reducedMotion) {
+      this.zoomVelocity = 0;
+      return;
+    }
+    if (Math.abs(levelsPerSec) < 0.03) return;
+    this.zoomVelocity = Math.max(-3.0, Math.min(3.0, levelsPerSec));
+    this.zoomFocusX = focusScreenX;
+    this.zoomFocusY = focusScreenY;
+  }
+
+  public cancelInertia(): void {
+    this.panVelX = 0;
+    this.panVelY = 0;
+    this.zoomVelocity = 0;
   }
 
   public panByPixels(dxPx: number, dyPx: number): void {
@@ -1157,16 +1199,27 @@ export class TriangleFractalEngine {
     if (Math.abs(this.panParallaxX) < 0.25) this.panParallaxX = 0;
     if (Math.abs(this.panParallaxY) < 0.25) this.panParallaxY = 0;
 
-    if (Math.abs(this.pendingZoomDelta) > 1e-4) {
-      const step = this.pendingZoomDelta * Math.min(1, safeDt * 12);
+    // Smooth exponential glide-out for wheel, double-click, and keyboard zoom
+    if (Math.abs(this.pendingZoomDelta) > 5e-4) {
+      const zoomEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 9.5 : 3.9));
+      const step = this.pendingZoomDelta * zoomEase;
       this.pendingZoomDelta -= step;
       this.performZoom(step, this.zoomFocusX, this.zoomFocusY);
     } else {
       this.pendingZoomDelta = 0;
     }
 
+    // Smooth kinetic coasting after pinch-zoom gestures
+    if (Math.abs(this.zoomVelocity) > 0.004) {
+      this.performZoom(this.zoomVelocity * safeDt, this.zoomFocusX, this.zoomFocusY);
+      this.zoomVelocity *= Math.exp(-safeDt * (this.reducedMotion ? 10 : 3.2));
+    } else {
+      this.zoomVelocity = 0;
+    }
+
     if (Math.abs(this.pendingRotationDelta) > 1e-4) {
-      const rotStep = this.pendingRotationDelta * Math.min(1, safeDt * 10);
+      const rotEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 10 : 4.8));
+      const rotStep = this.pendingRotationDelta * rotEase;
       this.pendingRotationDelta -= rotStep;
       this.rotation += rotStep;
     } else {
@@ -1174,13 +1227,24 @@ export class TriangleFractalEngine {
     }
 
     if (Math.abs(this.pendingPanX) > 0.08 || Math.abs(this.pendingPanY) > 0.08) {
-      const factor = Math.min(1, safeDt * 14);
-      this.panByPixels(this.pendingPanX * factor, this.pendingPanY * factor);
-      this.pendingPanX *= 1 - factor;
-      this.pendingPanY *= 1 - factor;
+      const panEase = 1 - Math.exp(-safeDt * (this.reducedMotion ? 10 : 4.6));
+      this.panByPixels(this.pendingPanX * panEase, this.pendingPanY * panEase);
+      this.pendingPanX *= 1 - panEase;
+      this.pendingPanY *= 1 - panEase;
     } else {
       this.pendingPanX = 0;
       this.pendingPanY = 0;
+    }
+
+    // Smooth kinetic glide-out after mouse drag, touch pan, or pinch-pan
+    if (Math.abs(this.panVelX) > 1.5 || Math.abs(this.panVelY) > 1.5) {
+      this.panByPixels(this.panVelX * safeDt, this.panVelY * safeDt);
+      const panDecay = Math.exp(-safeDt * (this.reducedMotion ? 10 : 3.1));
+      this.panVelX *= panDecay;
+      this.panVelY *= panDecay;
+    } else {
+      this.panVelX = 0;
+      this.panVelY = 0;
     }
 
     if (this.autopilot) {

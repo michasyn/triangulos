@@ -246,6 +246,14 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
       let lastPinchAngle = 0;
       let hasPinchAngle = false;
 
+      // Smoothed gesture velocities for graceful kinetic deceleration on release
+      let panVelX = 0;
+      let panVelY = 0;
+      let lastPanMoveTime = 0;
+      let pinchZoomVel = 0;
+      let lastPinchMoveTime = 0;
+      let wasPinching = false;
+
       const normalizeAngleDelta = (delta: number): number => {
         let d = delta;
         while (d > Math.PI) d -= Math.PI * 2;
@@ -280,6 +288,13 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
         markInteracted();
         canvas.setPointerCapture(e.pointerId);
+        // Catch any ongoing glide cleanly when the user grabs the artwork again
+        engine.cancelInertia();
+        panVelX = 0;
+        panVelY = 0;
+        lastPanMoveTime = 0;
+        pinchZoomVel = 0;
+        lastPinchMoveTime = 0;
 
         const rect = canvas.getBoundingClientRect();
         const x = e.clientX - rect.left;
@@ -310,8 +325,10 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           soundRef.current.resetPanGesture();
 
           if (activePointers.size === 1) {
+            wasPinching = false;
             updatePointerVelocity(x, y, true);
           } else if (activePointers.size === 2) {
+            wasPinching = true;
             const pts = Array.from(activePointers.values());
             lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
             lastPinchMidX = (pts[0].x + pts[1].x) * 0.5;
@@ -354,6 +371,12 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             dragMovedDist += stepDist;
             // Ignore tiny click micro-jitter (strictly matched to <8px tap threshold) so tapping never pans or pauses rotation
             if (dragMovedDist >= 8) {
+              const now = performance.now();
+              const dtSec = Math.max(0.006, Math.min(0.08, (now - (lastPanMoveTime || now - 16)) / 1000));
+              panVelX = panVelX * 0.45 + (dx / dtSec) * 0.55;
+              panVelY = panVelY * 0.45 + (dy / dtSec) * 0.55;
+              lastPanMoveTime = now;
+
               updatePointerVelocity(x, y, false);
               engine.panByPixels(dx, dy);
               soundRef.current.notifyPanMove(stepDist);
@@ -382,11 +405,20 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
           if (activePointers.size === 1) {
             // Ignore sub-threshold thumb wobble (strictly matched to <12px tap threshold) so tapping never pauses rotation
             if (dragMovedDist >= 12) {
+              const panDx = dx * 0.68;
+              const panDy = dy * 0.68;
+              const now = performance.now();
+              const dtSec = Math.max(0.006, Math.min(0.08, (now - (lastPanMoveTime || now - 16)) / 1000));
+              panVelX = panVelX * 0.45 + (panDx / dtSec) * 0.55;
+              panVelY = panVelY * 0.45 + (panDy / dtSec) * 0.55;
+              lastPanMoveTime = now;
+
               updatePointerVelocity(x, y, true);
-              engine.panByPixels(dx * 0.68, dy * 0.68);
+              engine.panByPixels(panDx, panDy);
               soundRef.current.notifyPanMove(stepDist);
             }
           } else if (activePointers.size >= 2) {
+            wasPinching = true;
             const pts = Array.from(activePointers.values());
             const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
             const midX = (pts[0].x + pts[1].x) * 0.5;
@@ -394,13 +426,24 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
 
             if (lastPinchDist > 8 && dist > 8) {
+              const now = performance.now();
+              const dtSec = Math.max(0.006, Math.min(0.08, (now - (lastPinchMoveTime || now - 16)) / 1000));
               const zoomDelta = Math.log2(dist / lastPinchDist);
+              const midDx = midX - lastPinchMidX;
+              const midDy = midY - lastPinchMidY;
+
+              pinchZoomVel = pinchZoomVel * 0.45 + (zoomDelta / dtSec) * 0.55;
+              panVelX = panVelX * 0.45 + (midDx / dtSec) * 0.55;
+              panVelY = panVelY * 0.45 + (midDy / dtSec) * 0.55;
+              lastPinchMoveTime = now;
+              lastPanMoveTime = now;
+
               engine.applyImmediateZoom(zoomDelta, midX, midY);
               if (Math.abs(zoomDelta) > 0.0018) {
                 soundRef.current.notifyManualZoom(360);
               }
-              const panStep = Math.hypot(midX - lastPinchMidX, midY - lastPinchMidY);
-              engine.panByPixels(midX - lastPinchMidX, midY - lastPinchMidY);
+              const panStep = Math.hypot(midDx, midDy);
+              engine.panByPixels(midDx, midDy);
               if (panStep > 0.5) {
                 soundRef.current.notifyPanMove(panStep * 0.6);
               }
@@ -423,28 +466,64 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
         const rect = canvas.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
+        const now = performance.now();
 
         if (e.pointerType === 'mouse') {
-          if (isMouseDragging && !isMouseRotating && dragMovedDist < 8) {
-            engine.triggerPulse(dragStartX, dragStartY, 1.0);
-            soundRef.current.playTriangleTap(dragStartX / Math.max(1, rect.width));
+          if (isMouseDragging && !isMouseRotating) {
+            if (dragMovedDist < 8) {
+              engine.triggerPulse(dragStartX, dragStartY, 1.0);
+              soundRef.current.playTriangleTap(dragStartX / Math.max(1, rect.width));
+            } else if (lastPanMoveTime > 0 && now - lastPanMoveTime < 90) {
+              const freshness = Math.max(0, 1 - (now - lastPanMoveTime) / 90);
+              engine.setPanInertia(panVelX * freshness, panVelY * freshness);
+            }
           }
           isMouseDragging = false;
           isMouseRotating = false;
+          panVelX = 0;
+          panVelY = 0;
+          lastPanMoveTime = 0;
           soundRef.current.resetPanGesture();
           wakeLoop();
         } else {
-          const wasSingleTap = activePointers.size === 1 && dragMovedDist < 12;
+          const wasSingleTap = !wasPinching && activePointers.size === 1 && dragMovedDist < 12;
+          const prevCount = activePointers.size;
           activePointers.delete(e.pointerId);
 
           if (wasSingleTap && e.type === 'pointerup') {
             engine.triggerPulse(x, y, 1.15);
             soundRef.current.playTriangleTap(x / Math.max(1, rect.width));
           }
+
+          // Smoothly release pinch-zoom & pan momentum when fingers lift
+          if (wasPinching && prevCount >= 2 && activePointers.size < 2) {
+            if (lastPinchMoveTime > 0 && now - lastPinchMoveTime < 95) {
+              const freshness = Math.max(0, 1 - (now - lastPinchMoveTime) / 95);
+              engine.setZoomInertia(pinchZoomVel * freshness, lastPinchMidX, lastPinchMidY);
+              engine.setPanInertia(panVelX * freshness, panVelY * freshness);
+            }
+            pinchZoomVel = 0;
+            panVelX = 0;
+            panVelY = 0;
+            lastPinchMoveTime = 0;
+            lastPanMoveTime = 0;
+          } else if (activePointers.size === 0 && !wasSingleTap) {
+            if (lastPanMoveTime > 0 && now - lastPanMoveTime < 95) {
+              const freshness = Math.max(0, 1 - (now - lastPanMoveTime) / 95);
+              engine.setPanInertia(panVelX * freshness, panVelY * freshness);
+            }
+          }
+
           if (activePointers.size === 0) {
             pointerRef.current.active = false;
             lastPinchDist = 0;
             hasPinchAngle = false;
+            wasPinching = false;
+            panVelX = 0;
+            panVelY = 0;
+            pinchZoomVel = 0;
+            lastPanMoveTime = 0;
+            lastPinchMoveTime = 0;
             soundRef.current.resetPanGesture();
           } else if (activePointers.size === 1) {
             const remaining = Array.from(activePointers.values())[0];
@@ -454,6 +533,7 @@ export const ArtworkCanvas = forwardRef<ArtworkCanvasHandle, ArtworkCanvasProps>
             pointerRef.current.vy = 0;
             lastPinchDist = 0;
             hasPinchAngle = false;
+            wasPinching = false;
           }
           wakeLoop();
         }
